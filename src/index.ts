@@ -384,7 +384,8 @@ function define<Params, Row, C extends Cardinality, D extends Dialect>(runtime: 
     },
     "~reylo": undefined as unknown as ReyloTypes<Params, Row, C>,
     run: ((client: ClientFor<D>, params?: Params, options?: RunOptions) => call(client, params, options)) as Query<Params, Row, C, D>["run"],
-    runSync: ((client: SyncClientFor<D>, params?: Params) => {
+    runSync: ((client: SyncClientFor<D>, params?: Params, options?: unknown) => {
+      refused(params, options);
       const values = (params ?? {}) as Record<string, unknown>;
       const runOnce = () => {
         try {
@@ -409,8 +410,9 @@ function define<Params, Row, C extends Cardinality, D extends Dialect>(runtime: 
           throw error;
         },
       )) as Query<Params, Row, C, D>["try"],
-    trySync: ((client: SyncClientFor<D>, params?: Params) => {
+    trySync: ((client: SyncClientFor<D>, params?: Params, options?: unknown) => {
       try {
+        refused(params, options);
         return { value: query.runSync(client, ...([params] as ParamsArg<Params>)) };
       } catch (error) {
         const read = runtime.readErrorSync?.(error);
@@ -443,15 +445,23 @@ function define<Params, Row, C extends Cardinality, D extends Dialect>(runtime: 
   function call(client: ClientFor<D>, params: Params | undefined, options: RunOptions | undefined): Promise<Materialize<Row, C>> {
     let signal: AbortSignal | undefined;
     try {
-      signal = signalOf(options);
-      // A signal among the parameters of a statement that takes none of that name was meant as an option, and would cancel nothing.
-      if (params !== null && typeof params === "object" && Object.hasOwn(params, "signal") && !def.params.includes("signal")) {
-        throw new TypeError(`${where}The statement takes no parameter named signal: pass the signal in the options after the parameters, as .run(db, ${def.params.length ? "{ ... }" : "{}"}, { signal }).`);
-      }
+      signal = checked(params, options);
     } catch (error) {
       return Promise.reject(error);
     }
     return run(client, params ?? ({} as Params), signal);
+  }
+  // The signal a call's options carry. Options `.run()` refuses are a TypeError, and so is a signal among the parameters of a statement that takes none of that name, which was meant as an option and would cancel nothing.
+  function checked(params: Params | undefined, options: unknown): AbortSignal | undefined {
+    const signal = signalOf(options);
+    if (params !== null && typeof params === "object" && Object.hasOwn(params, "signal") && !def.params.includes("signal")) {
+      throw new TypeError(`${where}The statement takes no parameter named signal: pass the signal in the options after the parameters, as .run(db, ${def.params.length ? "{ ... }" : "{}"}, { signal }).`);
+    }
+    return signal;
+  }
+  // `.runSync()` and `.trySync()` take no signal: they refuse what `.run()` refuses, and a well-formed `{ signal }` too.
+  function refused(params: Params | undefined, options: unknown): void {
+    if (checked(params, options) !== undefined) throw new TypeError("The options after the parameters are for .run() and .try(); .runSync() and .trySync() take no signal.");
   }
   // `.run()`, `.try()` and the function `.with()` returns, published on the tracing channel as one
   // call each (src/trace.ts).

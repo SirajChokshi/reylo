@@ -50,6 +50,17 @@ test("the options are { signal } alone, and anything else is refused before the 
   // A signal among the parameters, which a statement that takes none would otherwise ignore.
   await assert.rejects(one.run(untouchable, { signal } as never), { name: "TypeError", message: "The statement takes no parameter named signal: pass the signal in the options after the parameters, as .run(db, {}, { signal })." });
   await assert.rejects(sleep.run(untouchable, { s: 1, signal } as never), { name: "TypeError", message: "The statement takes no parameter named signal: pass the signal in the options after the parameters, as .run(db, { ... }, { signal })." });
+  // `.runSync()` and `.trySync()` take no signal, so they refuse what `.run()` refuses, thrown rather than rejected, and `{ signal }` too.
+  const sync = defineQuery<Record<never, never>, number, "one", "sqlite">({ dialect: "sqlite", sql: "select 1", params: [], cardinality: "one", value: true });
+  // Neither takes a third argument, so a call with one is written past the types.
+  const runSync = sync.runSync as (client: never, params: unknown, options: unknown) => unknown;
+  const trySync = sync.trySync as (client: never, params: unknown, options: unknown) => unknown;
+  assert.throws(() => runSync(untouchable, {}, signal), { name: "TypeError", message: "The options after the parameters are an object, { signal }; got an AbortSignal itself: pass { signal }." });
+  assert.throws(() => runSync(untouchable, {}, { sginal: signal }), { name: "TypeError", message: 'The options after the parameters take signal alone; got "sginal".' });
+  assert.throws(() => runSync(untouchable, {}, { signal }), { name: "TypeError", message: "The options after the parameters are for .run() and .try(); .runSync() and .trySync() take no signal." });
+  assert.throws(() => sync.runSync(untouchable, { signal } as never), { name: "TypeError", message: "The statement takes no parameter named signal: pass the signal in the options after the parameters, as .run(db, {}, { signal })." });
+  assert.throws(() => trySync(untouchable, {}, signal), { name: "TypeError", message: "The options after the parameters are an object, { signal }; got an AbortSignal itself: pass { signal }." });
+  assert.throws(() => sync.trySync(untouchable, { signal } as never), { name: "TypeError", message: "The statement takes no parameter named signal: pass the signal in the options after the parameters, as .run(db, {}, { signal })." });
 });
 
 test("whileRunning: the cancel runs once, on abort, the listener goes when the statement settles, and the result waits for the cancel", async () => {
