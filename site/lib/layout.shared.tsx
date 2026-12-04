@@ -64,6 +64,9 @@ export const pageGroups = [
     items: [
       { title: 'Intro', href: migrateDocsUrl },
       { title: 'Usage', href: '/docs/migrate/usage' },
+      { title: 'Postgres', href: '/docs/migrate/postgres' },
+      { title: 'MySQL', href: '/docs/migrate/mysql' },
+      { title: 'SQLite', href: '/docs/migrate/sqlite' },
       { title: 'CLI', href: '/docs/migrate/cli' },
       { title: 'Comparison', href: migrateCompareUrl },
     ],
