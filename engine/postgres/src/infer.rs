@@ -803,6 +803,9 @@ pub struct Trust {
     /// The oid of each type [`Trust::cast_targets`] names that the catalog gave one for, which a
     /// cast names as the type of its value where [`POSTGRES_CASTS`] does not.
     pub cast_oids: HashMap<String, u32>,
+    /// Each domain the catalog resolved, to the name of its base type, domains over domains
+    /// resolved: a cast to a domain runs the cast to its base type, and is decided as that cast is.
+    pub cast_bases: HashMap<String, String>,
     /// Functions the host registers on its own connection, by name, with the type oid each
     /// returns: NULL only when an argument is NULL.
     pub total: HashMap<String, u32>,
@@ -912,6 +915,17 @@ impl Trust {
 
     fn cast(&self, name: &str) -> bool {
         self.cast_targets.as_ref().is_none_or(|t| t.contains(name))
+    }
+
+    /// The type a cast to `name` runs its conversion to: the base type of a domain, and `name`
+    /// itself for any other type. `None` for a domain the catalog did not resolve to a base type a
+    /// cast may target, whose cast proves nothing.
+    fn cast_base<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        match self.cast_bases.get(name) {
+            Some(base) => self.cast(base).then_some(base.as_str()),
+            None if self.cast_oids.contains_key(name) && self.cast_targets.as_ref().is_some_and(|t| !t.contains(name)) => None,
+            None => Some(name),
+        }
     }
 }
 
@@ -2476,7 +2490,7 @@ impl Reader<'_> {
             // to a composite type only relabels it: no cast can be defined from `record`.
             Some(NodeEnum::RowExpr(_)) if self.dialect == Dialect::Postgres => Expr::NonNull(None),
             Some(NodeEnum::TypeCast(t)) if self.dialect == Dialect::Postgres && matches!(t.arg.as_deref().and_then(|a| a.node.as_ref()), Some(NodeEnum::RowExpr(_))) => {
-                let target = t.type_name.as_ref().and_then(|n| builtin_name(&n.names)).filter(|name| self.trust.cast(name));
+                let target = t.type_name.as_ref().and_then(|n| builtin_name(&n.names)).filter(|name| self.trust.cast_base(name).is_some_and(|base| self.trust.cast(base)));
                 Expr::NonNull(target.and_then(|name| self.trust.cast_oids.get(&name).copied()))
             }
             Some(NodeEnum::TypeCast(t)) => {
@@ -2486,17 +2500,22 @@ impl Reader<'_> {
                 }
                 let Some(name) = builtin_name(&target.names) else { return Expr::Unknown };
                 let operand = self.read(arg);
-                let infinite = self.dialect == Dialect::Postgres && ["time", "timetz"].contains(&name.as_str()) && !finite_time(arg, self.trust);
+                // A cast to a domain runs the cast to its base type, and is decided as that cast
+                // is: trusted where the base type is, and NULL where that cast is. The value is
+                // still of the domain, whose oid the result names.
+                let base = self.trust.cast_base(&name);
+                let infinite = self.dialect == Dialect::Postgres && base.is_some_and(|b| ["time", "timetz"].contains(&b)) && !finite_time(arg, self.trust);
                 // A cast to an array of a built-in type casts each element: an array stays an
                 // array (`ARRAY[]::int[]`, `'{}'::text[]`), and NULL only where it was NULL. A
                 // user's cast to the array type is listed under that type's own name, `_int4`.
                 if !target.array_bounds.is_empty() {
                     return match self.dialect {
-                        Dialect::Postgres if self.trust.cast(&name) && self.trust.cast(&format!("_{name}")) => {
+                        Dialect::Postgres if base.is_some_and(|b| self.trust.cast(b)) && self.trust.cast(&format!("_{name}")) => {
+                            let base = base.unwrap_or(name.as_str());
                             // Each element is cast as one value is, keeping its nullability but
                             // where a JSON null cast to a number or a boolean is NULL
                             // (`ARRAY['null'::jsonb]::int[]` is `{NULL}`).
-                            let operand = if POSTGRES_JSONB_NULL_CASTS.contains(&name.as_str()) && !self.trust.jsonb_casts_raise { elements_not_jsonb(operand) } else { operand };
+                            let operand = if POSTGRES_JSONB_NULL_CASTS.contains(&base) && !self.trust.jsonb_casts_raise { elements_not_jsonb(operand) } else { operand };
                             // Of the built-in array type, which an array of it nests in turn.
                             let ty = POSTGRES_CASTS.iter().find(|(n, _)| *n == name).and_then(|(_, o)| crate::pgtypes::builtin_array_of(*o)).map_or(Ty::Unknown, Ty::Is);
                             // An element that is an infinite timestamp casts to NULL: an array of a
@@ -2512,18 +2531,22 @@ impl Reader<'_> {
                     };
                 }
                 match self.dialect {
-                    Dialect::Postgres if self.trust.cast(&name) => {
-                        let operand = if POSTGRES_JSONB_NULL_CASTS.contains(&name.as_str()) && !self.trust.jsonb_casts_raise { Expr::NotJsonb(Box::new(operand)) } else { operand };
+                    Dialect::Postgres if base.is_some_and(|b| self.trust.cast(b)) => {
+                        let base = base.unwrap_or(name.as_str());
+                        let operand = if POSTGRES_JSONB_NULL_CASTS.contains(&base) && !self.trust.jsonb_casts_raise { Expr::NotJsonb(Box::new(operand)) } else { operand };
                         let operand = if infinite { Expr::Guarded(Box::new(operand), TIME_CAST_SOURCES) } else { operand };
                         Expr::Every(vec![operand], self.cast_type(&name))
                     }
                     // A type a user's cast function targets: the cast is a built-in one where the
-                    // operand's type is none of that function's sources.
-                    Dialect::Postgres => {
-                        let operand = if POSTGRES_JSONB_NULL_CASTS.contains(&name.as_str()) && !self.trust.jsonb_casts_raise { Expr::NotJsonb(Box::new(operand)) } else { operand };
+                    // operand's type is none of that function's sources. A domain the catalog did
+                    // not resolve to a trusted base type proves nothing.
+                    Dialect::Postgres if base.is_some() => {
+                        let base = base.unwrap_or(name.as_str());
+                        let operand = if POSTGRES_JSONB_NULL_CASTS.contains(&base) && !self.trust.jsonb_casts_raise { Expr::NotJsonb(Box::new(operand)) } else { operand };
                         let operand = if infinite { Expr::Guarded(Box::new(operand), TIME_CAST_SOURCES) } else { operand };
-                        self.shadowed_call(Kind::Cast, &name, &[arg], vec![operand], Claim::Every(None, Ty::Opaque))
+                        self.shadowed_call(Kind::Cast, base, &[arg], vec![operand], Claim::Every(None, Ty::Opaque))
                     }
+                    Dialect::Postgres => Expr::Unknown,
                     Dialect::Sqlite | Dialect::Mysql if SQLITE_TOTAL_CASTS.contains(&name.as_str()) => {
                         let ty = SQLITE_CASTS.iter().find(|(n, _)| *n == name).map_or(Ty::Unknown, |(_, o)| Ty::Is(*o));
                         Expr::Every(vec![operand], ty)
