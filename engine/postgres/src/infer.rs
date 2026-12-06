@@ -803,9 +803,13 @@ pub struct Trust {
     /// The oid of each type [`Trust::cast_targets`] names that the catalog gave one for, which a
     /// cast names as the type of its value where [`POSTGRES_CASTS`] does not.
     pub cast_oids: HashMap<String, u32>,
-    /// Each domain the catalog resolved, to the name of its base type, domains over domains
-    /// resolved: a cast to a domain runs the cast to its base type, and is decided as that cast is.
+    /// Each domain the catalog resolved, to the name of the type its cast converts to, domains
+    /// over domains resolved and, for a domain over an array type, the array's element type: a
+    /// cast to a domain runs the cast to its base type, and is decided as that cast is.
     pub cast_bases: HashMap<String, String>,
+    /// The domains of [`Trust::cast_bases`] whose base type is an array type: a cast to one casts
+    /// each element, as a cast to the array type itself does.
+    pub cast_elements: HashSet<String>,
     /// Functions the host registers on its own connection, by name, with the type oid each
     /// returns: NULL only when an argument is NULL.
     pub total: HashMap<String, u32>,
@@ -917,9 +921,9 @@ impl Trust {
         self.cast_targets.as_ref().is_none_or(|t| t.contains(name))
     }
 
-    /// The type a cast to `name` runs its conversion to: the base type of a domain, and `name`
-    /// itself for any other type. `None` for a domain the catalog did not resolve to a base type a
-    /// cast may target, whose cast proves nothing.
+    /// The type a cast to `name` runs its conversion to: for a domain, the type
+    /// [`Trust::cast_bases`] names, and `name` itself for any other type. `None` for a domain the
+    /// catalog did not resolve to a type a cast may target, whose cast proves nothing.
     fn cast_base<'a>(&'a self, name: &'a str) -> Option<&'a str> {
         match self.cast_bases.get(name) {
             Some(base) => self.cast(base).then_some(base.as_str()),
@@ -2505,19 +2509,28 @@ impl Reader<'_> {
                 // still of the domain, whose oid the result names.
                 let base = self.trust.cast_base(&name);
                 let infinite = self.dialect == Dialect::Postgres && base.is_some_and(|b| ["time", "timetz"].contains(&b)) && !finite_time(arg, self.trust);
-                // A cast to an array of a built-in type casts each element: an array stays an
-                // array (`ARRAY[]::int[]`, `'{}'::text[]`), and NULL only where it was NULL. A
-                // user's cast to the array type is listed under that type's own name, `_int4`.
-                if !target.array_bounds.is_empty() {
+                // A cast to an array type casts each element: an array stays an array
+                // (`ARRAY[]::int[]`, `'{}'::text[]`), and NULL only where it was NULL, as does a
+                // cast to a domain over an array type, whose value is that array. A user's cast to
+                // the array type is listed under that type's own name, `_int4`.
+                let elementwise = !target.array_bounds.is_empty() || self.trust.cast_elements.contains(&name);
+                if elementwise {
+                    // The array type of the target, and of the type the cast converts to, each
+                    // listed under its own name.
+                    let arrays_trusted = |b: &str| target.array_bounds.is_empty() || (self.trust.cast(&format!("_{name}")) && self.trust.cast(&format!("_{b}")));
                     return match self.dialect {
-                        Dialect::Postgres if base.is_some_and(|b| self.trust.cast(b)) && self.trust.cast(&format!("_{name}")) => {
+                        Dialect::Postgres if base.is_some_and(|b| self.trust.cast(b) && arrays_trusted(b)) => {
                             let base = base.unwrap_or(name.as_str());
                             // Each element is cast as one value is, keeping its nullability but
                             // where a JSON null cast to a number or a boolean is NULL
                             // (`ARRAY['null'::jsonb]::int[]` is `{NULL}`).
                             let operand = if POSTGRES_JSONB_NULL_CASTS.contains(&base) && !self.trust.jsonb_casts_raise { elements_not_jsonb(operand) } else { operand };
-                            // Of the built-in array type, which an array of it nests in turn.
-                            let ty = POSTGRES_CASTS.iter().find(|(n, _)| *n == name).and_then(|(_, o)| crate::pgtypes::builtin_array_of(*o)).map_or(Ty::Unknown, Ty::Is);
+                            // Of the array type, which an array of it nests in turn: the domain's
+                            // own, or a built-in one.
+                            let ty = match self.trust.cast_oids.get(&name).filter(|_| target.array_bounds.is_empty()) {
+                                Some(&oid) => Ty::Is(oid),
+                                None => POSTGRES_CASTS.iter().find(|(n, _)| *n == name).and_then(|(_, o)| crate::pgtypes::builtin_array_of(*o)).map_or(Ty::Unknown, Ty::Is),
+                            };
                             // An element that is an infinite timestamp casts to NULL: an array of a
                             // NULL element beside the operand says its elements may be.
                             // An `ARRAY[…]` is cast element by element, each read as one value's cast is.

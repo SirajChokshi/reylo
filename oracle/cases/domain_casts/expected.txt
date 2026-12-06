@@ -1,3 +1,7 @@
+array_domain_infinite.sql: many () -> { whole: time?[], moments: time?[], times: time?[] }
+array_domain_jsonb_null.sql: one () -> { whole: numeric?[], nested: numeric?[], literal: numeric?[], built: public.amounts(numeric?[])?[], numbers: numeric?[] }
+array_domain_kept.sql: many () -> { amounts: numeric[], literal: numeric[], cast_first: numeric[], moments: time[], nested: numeric[] }
+array_domain_user_cast.sql: one () -> { whole: text(¬NUL)?[]?, texts: text(¬NUL)?[]? }
 base_user_cast.sql: one () -> { scalar: text(¬NUL)?, built: public.label(¬NUL)?[], whole: public.label(¬NUL)?[]?, texts: text(¬NUL)?[] }
 finite.sql: one () -> { scalar: time, built: public.moment[], clock: public.moment[], literals: public.moment[], typed: time }
 infinite.sql: many () -> { scalar: time?, built: public.moment?[], whole: public.moment?[], stamped: public.moment?[], moments: public.moment?[], times: time?[] }

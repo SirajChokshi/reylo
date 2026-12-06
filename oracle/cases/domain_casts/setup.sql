@@ -12,3 +12,9 @@ insert into readings values (1, '2026-01-01 10:00', '1.5', 1.5), (2, 'infinity',
 create function int_label(int4) returns text language sql immutable as 'select null::text';
 create cast (int4 as text) with function int_label(int4);
 create domain label as text;
+-- A domain over an array type is that array: its cast casts each element to the element type,
+-- domains resolved, and a domain over the domain is the same array again.
+create domain amounts as numeric[];
+create domain amounts_2 as amounts;
+create domain moments as time[];
+create domain labels as text[];
