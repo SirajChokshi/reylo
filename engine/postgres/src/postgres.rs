@@ -14,7 +14,7 @@ use crate::api::{Analysis, Column, DbError, Diagnostic, Param, RawDescribe, Scop
 use crate::cardinality::{self, Catalog};
 use crate::dialect::Dialect;
 use crate::host::{as_bool, as_str, as_strings, as_u32, Host, Lazy};
-use crate::infer::{self, Trust};
+use crate::infer::{self, Coercion, Trust};
 use crate::jsonshape;
 use crate::levels::Columns;
 use crate::lex::{self, Lexed, Rewritten, Target};
@@ -327,11 +327,11 @@ pub const RELATION_COLUMNS_QUERY: &str = concat!(
 /// - `cast`: a type a cast may target and keep its argument's nullability, with its oid: a
 ///   built-in one, or a type of a user's, an array type included, that no other type has the name
 ///   of; no user's type has a built-in one's name, and no user's cast function targets it. A
-///   domain, with the oid of the type its cast converts to, domains over domains resolved, and
-///   for a domain over an array type the array's element type, domains resolved, with whether the
-///   cast converts element by element: a cast to a domain runs the cast to its base type, and one
-///   to an array type casts each element. Listed where each of those types is one of these, by
-///   the same tests of its name and its casts, a domain having no cast of its own.
+///   domain, with the oid of the type its cast converts to: the ultimate base type, domains over
+///   domains resolved, or that base's element type, domains resolved, where the base is an array.
+///   Where the base is an array the row also names that array type, the cast converting each
+///   element, as a cast to an array type does. Listed where each of those types is one of these,
+///   by the same tests of its name and its casts, a domain having no cast of its own.
 /// - `cast from`: a built-in type no user's type has the name of, but a user's cast function
 ///   targets, with its oid and the built-in types that function's source is the base type of: a
 ///   cast to it from any other built-in type is a built-in one.
@@ -479,8 +479,9 @@ pub const TRUST_QUERY: &str = "WITH RECURSIVE \
     UNION ALL SELECT 'type', t.typname::pg_catalog.text, NULL, NULL, NULL FROM pg_catalog.pg_type t \
     WHERE t.oid OPERATOR(pg_catalog.>=) '16384'::pg_catalog.oid AND t.typname::pg_catalog.text OPERATOR(pg_catalog.=) ANY ($2::pg_catalog.text[]) \
     UNION ALL SELECT 'cast', t.typname::pg_catalog.text, \
-    CASE WHEN t.typtype OPERATOR(pg_catalog.=) 'd'::pg_catalog.\"char\" THEN (SELECT ARRAY[coalesce(a.e, s.b)::pg_catalog.int8, (a.t IS NOT NULL)::pg_catalog.int4::pg_catalog.int8] FROM bases s LEFT JOIN arrays a ON a.t OPERATOR(pg_catalog.=) s.b WHERE s.t OPERATOR(pg_catalog.=) t.oid) END, \
-    t.oid::pg_catalog.int8, NULL FROM pg_catalog.pg_type t \
+    CASE WHEN t.typtype OPERATOR(pg_catalog.=) 'd'::pg_catalog.\"char\" THEN (SELECT CASE WHEN a.t IS NOT NULL THEN ARRAY[a.t::pg_catalog.int8] END FROM bases s LEFT JOIN arrays a ON a.t OPERATOR(pg_catalog.=) s.b WHERE s.t OPERATOR(pg_catalog.=) t.oid) END, \
+    t.oid::pg_catalog.int8, \
+    CASE WHEN t.typtype OPERATOR(pg_catalog.=) 'd'::pg_catalog.\"char\" THEN (SELECT coalesce(a.e, s.b)::pg_catalog.int8 FROM bases s LEFT JOIN arrays a ON a.t OPERATOR(pg_catalog.=) s.b WHERE s.t OPERATOR(pg_catalog.=) t.oid) END FROM pg_catalog.pg_type t \
     WHERE ((t.oid OPERATOR(pg_catalog.<) '16384'::pg_catalog.oid AND t.typnamespace OPERATOR(pg_catalog.=) '11'::pg_catalog.oid \
     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type u WHERE u.oid OPERATOR(pg_catalog.>=) '16384'::pg_catalog.oid AND u.typname OPERATOR(pg_catalog.=) t.typname)) \
     OR (t.oid OPERATOR(pg_catalog.>=) '16384'::pg_catalog.oid AND t.typtype OPERATOR(pg_catalog.=) ANY ('{b,c,e,m,r}'::pg_catalog.\"char\"[]) \
@@ -740,7 +741,8 @@ pub fn trust(host: &Host) -> Lazy<Trust> {
     let mut trust = Trust { shadowed: HashSet::new(), asked: Some(std::sync::Arc::new(asked)), cast_targets: Some(HashSet::new()), ..Default::default() };
     match rows {
         Ok(rows) => {
-            // A domain's row names by oid the type its cast converts to; that type's own row names it.
+            // A domain's row names by oid the type its cast converts to, and the array type where
+            // that cast converts each element; those types' own rows name them.
             let cast_names: HashMap<u32, &str> = rows.iter().filter(|row| row.first().and_then(as_str) == Some("cast")).filter_map(|row| Some((row.get(3).and_then(as_u32)?, row.get(1).and_then(as_str)?))).collect();
             for row in &rows {
                 match row.first().and_then(as_str) {
@@ -749,12 +751,16 @@ pub fn trust(host: &Host) -> Lazy<Trust> {
                             if let Some(oid) = row.get(3).and_then(as_u32) {
                                 trust.cast_oids.insert(name.to_string(), oid);
                             }
-                            match row.get(2).and_then(Value::as_array) {
-                                Some(conversion) => {
-                                    if let Some(base) = conversion.first().and_then(as_u32).and_then(|oid| cast_names.get(&oid)) {
-                                        trust.cast_bases.insert(name.to_string(), base.to_string());
-                                        if conversion.get(1).and_then(as_u32) == Some(1) {
-                                            trust.cast_elements.insert(name.to_string());
+                            match row.get(4).and_then(as_u32) {
+                                Some(oid) => {
+                                    if let Some(to) = cast_names.get(&oid).copied() {
+                                        let coercion = match row.get(2).and_then(Value::as_array).and_then(|array| array.first()).and_then(as_u32) {
+                                            Some(array) => cast_names.get(&array).map(|array| Coercion::Elements { to: to.to_string(), array: array.to_string() }),
+                                            None if row.get(2).is_none_or(Value::is_null) => Some(Coercion::Value { to: to.to_string() }),
+                                            None => None,
+                                        };
+                                        if let Some(coercion) = coercion {
+                                            trust.coercions.insert(name.to_string(), coercion);
                                         }
                                     }
                                 }
