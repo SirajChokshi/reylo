@@ -203,14 +203,15 @@ const POSTGRES_JSONB_NULL_CASTS: &[&str] = &["bool", "numeric", "int2", "int4", 
 /// there on may be a domain over any type.
 const FIRST_USER_OID: u32 = 16384;
 /// Postgres built-ins that never answer NULL, whatever their arguments: the clock and random
-/// functions, and the constructors that turn a NULL argument into an empty string or a JSON null.
-/// A `VARIADIC` call is read as nothing, since `concat(VARIADIC NULL::text[])` is NULL.
+/// functions, the constructors that turn a NULL argument into an empty string or a JSON null, and
+/// `enum_first` and `enum_last`, whose argument only says the enum, and which raise for an enum
+/// with no label. A `VARIADIC` call is read as nothing, since `concat(VARIADIC NULL::text[])` is NULL.
 /// `uuidv4` is PostgreSQL 18's; `uuidv7` is NULL for a NULL shift, so it is in [`POSTGRES_TOTAL`],
 /// and never NULL without one.
 pub const POSTGRES_NEVER_NULL: &[&str] = &[
     "now", "clock_timestamp", "statement_timestamp", "transaction_timestamp", "gen_random_uuid", "uuidv4", "random",
     "concat", "quote_nullable", "num_nulls", "num_nonnulls",
-    "json_build_object", "json_build_array", "jsonb_build_object", "jsonb_build_array",
+    "json_build_object", "json_build_array", "jsonb_build_object", "jsonb_build_array", "enum_first", "enum_last",
 ];
 /// The type a never-null built-in returns ([`POSTGRES_NEVER_NULL`], and of no argument
 /// [`POSTGRES_NO_ARGUMENT_NEVER_NULL`]), where it is the one type whatever the arguments: none is

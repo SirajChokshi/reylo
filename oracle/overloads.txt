@@ -350,6 +350,8 @@ function decode(text, text) returns bytea
 function dense_rank("any") returns bigint, aggregate, not strict  # no value returned
 function dense_rank() returns bigint, window, not strict  # no value returned
 function encode(bytea, text) returns text
+function enum_first(anyenum) returns anyenum, not strict  # no value returned
+function enum_last(anyenum) returns anyenum, not strict  # no value returned
 function enum_range(anyenum) returns anyarray, not strict  # no value returned
 function enum_range(anyenum, anyenum) returns anyarray, not strict  # no value returned
 function every(boolean) returns boolean, aggregate, not strict
