@@ -331,7 +331,9 @@ pub const RELATION_COLUMNS_QUERY: &str = concat!(
 ///   domains resolved, or that base's element type, domains resolved, where the base is an array.
 ///   Where the base is an array the row also names that array type, the cast converting each
 ///   element, as a cast to an array type does. Listed where each of those types is one of these,
-///   by the same tests of its name and its casts, a domain having no cast of its own.
+///   by the same tests of its name and its casts, a domain having no cast of its own. An array
+///   type's row names itself as that array and its element type, domains resolved, as the type its
+///   cast converts each element to, however the cast spells it (`int4[]` or `_int4`).
 /// - `cast from`: a built-in type no user's type has the name of, but a user's cast function
 ///   targets, with its oid and the built-in types that function's source is the base type of: a
 ///   cast to it from any other built-in type is a built-in one.
@@ -479,9 +481,11 @@ pub const TRUST_QUERY: &str = "WITH RECURSIVE \
     UNION ALL SELECT 'type', t.typname::pg_catalog.text, NULL, NULL, NULL FROM pg_catalog.pg_type t \
     WHERE t.oid OPERATOR(pg_catalog.>=) '16384'::pg_catalog.oid AND t.typname::pg_catalog.text OPERATOR(pg_catalog.=) ANY ($2::pg_catalog.text[]) \
     UNION ALL SELECT 'cast', t.typname::pg_catalog.text, \
-    CASE WHEN t.typtype OPERATOR(pg_catalog.=) 'd'::pg_catalog.\"char\" THEN (SELECT CASE WHEN a.t IS NOT NULL THEN ARRAY[a.t::pg_catalog.int8] END FROM bases s LEFT JOIN arrays a ON a.t OPERATOR(pg_catalog.=) s.b WHERE s.t OPERATOR(pg_catalog.=) t.oid) END, \
+    CASE WHEN t.typtype OPERATOR(pg_catalog.=) 'd'::pg_catalog.\"char\" THEN (SELECT CASE WHEN a.t IS NOT NULL THEN ARRAY[a.t::pg_catalog.int8] END FROM bases s LEFT JOIN arrays a ON a.t OPERATOR(pg_catalog.=) s.b WHERE s.t OPERATOR(pg_catalog.=) t.oid) \
+    ELSE (SELECT ARRAY[a.t::pg_catalog.int8] FROM arrays a WHERE a.t OPERATOR(pg_catalog.=) t.oid) END, \
     t.oid::pg_catalog.int8, \
-    CASE WHEN t.typtype OPERATOR(pg_catalog.=) 'd'::pg_catalog.\"char\" THEN (SELECT coalesce(a.e, s.b)::pg_catalog.int8 FROM bases s LEFT JOIN arrays a ON a.t OPERATOR(pg_catalog.=) s.b WHERE s.t OPERATOR(pg_catalog.=) t.oid) END FROM pg_catalog.pg_type t \
+    CASE WHEN t.typtype OPERATOR(pg_catalog.=) 'd'::pg_catalog.\"char\" THEN (SELECT coalesce(a.e, s.b)::pg_catalog.int8 FROM bases s LEFT JOIN arrays a ON a.t OPERATOR(pg_catalog.=) s.b WHERE s.t OPERATOR(pg_catalog.=) t.oid) \
+    ELSE (SELECT a.e::pg_catalog.int8 FROM arrays a WHERE a.t OPERATOR(pg_catalog.=) t.oid) END FROM pg_catalog.pg_type t \
     WHERE ((t.oid OPERATOR(pg_catalog.<) '16384'::pg_catalog.oid AND t.typnamespace OPERATOR(pg_catalog.=) '11'::pg_catalog.oid \
     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type u WHERE u.oid OPERATOR(pg_catalog.>=) '16384'::pg_catalog.oid AND u.typname OPERATOR(pg_catalog.=) t.typname)) \
     OR (t.oid OPERATOR(pg_catalog.>=) '16384'::pg_catalog.oid AND t.typtype OPERATOR(pg_catalog.=) ANY ('{b,c,e,m,r}'::pg_catalog.\"char\"[]) \
@@ -754,7 +758,13 @@ pub fn trust(host: &Host) -> Lazy<Trust> {
                             match row.get(4).and_then(as_u32) {
                                 Some(oid) => {
                                     if let Some(to) = cast_names.get(&oid).copied() {
-                                        let coercion = match row.get(2).and_then(Value::as_array).and_then(|array| array.first()).and_then(as_u32) {
+                                        let array = row.get(2).and_then(Value::as_array).and_then(|array| array.first()).and_then(as_u32);
+                                        // An array type names itself: a cast to it may target it,
+                                        // and converts each element to its element type.
+                                        if array.is_some() && array == row.get(3).and_then(as_u32) {
+                                            trust.cast_targets.get_or_insert_with(HashSet::new).insert(name.to_string());
+                                        }
+                                        let coercion = match array {
                                             Some(array) => cast_names.get(&array).map(|array| Coercion::Elements { to: to.to_string(), array: array.to_string() }),
                                             None if row.get(2).is_none_or(Value::is_null) => Some(Coercion::Value { to: to.to_string() }),
                                             None => None,
