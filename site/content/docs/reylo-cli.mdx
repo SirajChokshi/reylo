@@ -179,7 +179,7 @@ Generators in any language speak one-shot NDJSON JSON-RPC 2.0 over stdio. Reylo 
 Reylo writes one JSON-RPC request line to stdin and closes stdin:
 
 ```jsonc
-{"jsonrpc":"2.0","id":1,"method":"generate","params":{"version":1,"reylo_version":"0.10.0","dialect":{"name":"postgres","version":"18.6"},"root":"/path/to/project","options":{"out":"src/zod.ts"},"schema":{/* SchemaDescriptor */},"queries":[/* QueryEntry[] */]}}
+{"jsonrpc":"2.0","id":1,"method":"generate","params":{"version":1,"reylo_version":"{{version}}","dialect":{"name":"postgres","version":"18.6"},"root":"/path/to/project","options":{"out":"src/zod.ts"},"schema":{/* SchemaDescriptor */},"queries":[/* QueryEntry[] */]}}
 ```
 
 Each field of `params`:
