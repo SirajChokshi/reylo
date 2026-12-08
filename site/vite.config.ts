@@ -1,12 +1,12 @@
 import path from 'node:path';
 import { docsKit } from 'docs-kit/vite';
 import { defineConfig } from 'vite';
+import { builtContentPlugin } from './lib/built-content.ts';
 import { compareCards } from './lib/compare-cards.ts';
 import { homeExamples } from './lib/home-examples.ts';
 import { live } from './lib/live/plugin.ts';
 import { playground } from './lib/playground-plugin.ts';
 import { mapperDependents } from './lib/remark-mapper.ts';
-import { rustContentPlugin } from './lib/rust-content.ts';
 import * as mdxConfig from './source.config.ts';
 
 // docs-kit's plugins (docs-kit/src/vite.ts): fumadocs-mdx over source.config.ts, Tailwind 4, React
@@ -14,10 +14,10 @@ import * as mdxConfig from './source.config.ts';
 // section re-rendered alone), and the mapper's own (a section compiled again when a statement it
 // imports from another section changes, and only then), and the local playground's endpoint on the
 // dev server (lib/playground-plugin.ts), and the live card's files (lib/live/plugin.ts). `@/` is the site's root; `collections` is fumadocs-mdx's
-// generated .source/ (lib/source.ts). First of all, each file of content/ with its Rust content
-// left out while the docs leave Rust out (lib/rust-content.ts).
+// generated .source/ (lib/source.ts). First of all, each file of content/ as the site builds it,
+// its Rust content left out while the docs leave Rust out and Reylo's version written in (lib/built-content.ts).
 export default defineConfig({
-  plugins: [rustContentPlugin(), ...docsKit(mdxConfig), mapperDependents(), playground(), live(), compareCards(), homeExamples()],
+  plugins: [builtContentPlugin(), ...docsKit(mdxConfig), mapperDependents(), playground(), live(), compareCards(), homeExamples()],
   resolve: {
     alias: {
       '@': import.meta.dirname,
