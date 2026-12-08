@@ -231,15 +231,12 @@ What it covers:
 
 ## Upgrading from v0.10.0
 
-These are the major breaking changes most upgrading projects can hit. Smaller typing refinements, edge-case refusals, and dialect fixes are listed in [All changes](#all-changes).
+These are the major breaking changes most upgrading projects can hit. Smaller typing refinements, edge-case refusals, and dialect fixes are listed in [Changelog](#changelog).
 
-### Every dialect
+### Reylo Engine
 
 - **Generated files from `reylo generate typescript` now include only drivers declared in `package.json`.** Projects that import a generated file from an environment whose driver isn't listed in the workspace's `package.json` (such as a Supabase Edge Function using `deno.json`) must list those drivers under `js.drivers` in `.reylo.yaml` and regenerate ([#749](https://github.com/reylosql/reylo/pull/749)).
-
-### ClickHouse (preview)
-
-- **Type checking queries that read tables now requires a ClickHouse user allowed to change settings (`readonly = 0` or `readonly = 2`).** A `readonly = 1` user is refused on table-reading queries, and statements setting `additional_table_filters` in their own `SETTINGS` clause are refused ([#782](https://github.com/reylosql/reylo/pull/782)).
+- **On ClickHouse (preview), type checking queries that read tables now requires a user allowed to change settings (`readonly = 0` or `readonly = 2`).** A `readonly = 1` user is refused on table-reading queries, and statements setting `additional_table_filters` in their own `SETTINGS` clause are refused ([#782](https://github.com/reylosql/reylo/pull/782)).
 
 ### Reylo Migrate
 
@@ -247,7 +244,7 @@ These are the major breaking changes most upgrading projects can hit. Smaller ty
 - **On Postgres, `reylo/reylo.lock` moves to `version: 2` once `schemas:` is written, and shared databases gain two deploy refusals.** Older Reylo versions refuse a `version: 2` lock, so upgrade CI and deploy environments together. Deploying into a schema that already holds another app's objects is now refused (`schema-held`), and migrations that drop an object another app's view, foreign key, trigger, policy, or index depends on are refused and rolled back even with `cascade` ([#779](https://github.com/reylosql/reylo/pull/779)).
 - **On Amazon Aurora DSQL (preview) and Turso Cloud / libSQL servers, migrations now hold a run-wide lock row in `__reylo_migrations_lock`.** A second concurrent run is refused immediately even when pending migrations differ, and a killed run (crash, Ctrl-C, or cancelled CI job) leaves the row until cleared with `reylo migrate release` once nothing else is running. Upgrade every machine deploying to the same database together, since older Reylo versions ignore the hold ([#763](https://github.com/reylosql/reylo/pull/763)).
 
-## All changes
+## Changelog
 
 Every substantive change since v0.10.0, grouped by area.
 
