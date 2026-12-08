@@ -13,7 +13,7 @@ import { migratePage } from '@/components/og-logo';
 import { loadPage } from '@/lib/content';
 import { agentPromptFiles, readAgentPrompt } from '@/lib/agent-prompt';
 import { migrateMovedAnchorsScript } from '@/lib/moved-anchors';
-import { docsTitle, docsUrl, githubUrl, introUrl, markdownPath, pageGroups, pageLinks, siteUrl } from '@/lib/layout.shared';
+import { allPageItems, docsTitle, docsUrl, githubUrl, introUrl, markdownPath, pageLinks, siteUrl, visiblePageGroups } from '@/lib/layout.shared';
 import { ogAlt, ogSize } from '@/lib/og';
 import { unlistedPage } from '@/lib/rust-content';
 import { source } from '@/lib/source';
@@ -149,7 +149,7 @@ function PageContent({ loaderData }: Pick<Route.ComponentProps, 'loaderData'>) {
   const components = getMDXComponents(slug === '' ? { HeroActions: () => <HeroActions agentPrompt={agentPrompt} stars={stars} /> } : undefined);
   const main = slug === '';
   // A page named for a file (`.reylo.yaml`) is titled in code, and a preview page carries its pill, as the list writes it.
-  const entry = pageGroups.flatMap((g) => g.items).find((item) => item.href === url);
+  const entry = allPageItems().find((item) => item.href === url);
   const code = Boolean(entry && 'code' in entry && entry.code);
   const badge = entry && 'badge' in entry ? entry.badge : undefined;
 
@@ -182,7 +182,7 @@ function PageContent({ loaderData }: Pick<Route.ComponentProps, 'loaderData'>) {
       toc={((toc) => (toc.length < 2 ? [] : toc))(files.flatMap((file) => file.toc).filter((item) => item.depth <= 3))}
       fold={FOLD[slug] ?? []}
       centered={CENTERED[slug]}
-      pages={{ groups: pageGroups, links: pageLinks, linksLabel: 'Links', current: url }}
+      pages={{ groups: visiblePageGroups(url), links: pageLinks, linksLabel: 'Links', current: url }}
       pageTitle={pageName(slug, title)}
       brand={<Brand />}
       github={githubUrl}
