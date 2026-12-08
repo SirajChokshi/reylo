@@ -309,7 +309,7 @@ $ reylo migrate new check_order_total
   + constraint orders_total_check on orders
 ```
 
-The first migration runs a lock-free row check before adding the constraint `not valid`. The second validates it without blocking writes:
+The first migration runs a non-blocking row check before adding the constraint `not valid`. The second validates it without blocking writes:
 
 ```sql title="20261201003839_check_order_total.sql" tab="Add"
 do $$
@@ -519,7 +519,7 @@ migrate:
     tables: [public.sync_state, public.etl_*]
     triggers: [public.orders.audit_*]
 
-  # skip the lock-free pre-check on split CHECK and SET NOT NULL migrations
+  # skip the non-blocking pre-check on split CHECK and SET NOT NULL migrations
   strict_checks: false
 ```
 
