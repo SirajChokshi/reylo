@@ -36,10 +36,10 @@ To pin a version, name it in mise's `mise.toml`. Every developer and CI job then
 
 ```toml title="mise.toml"
 [tools]
-reylo = "0.8.3"
+reylo = "{{version}}"
 ```
 
-The scripts take `REYLO_VERSION=0.8.3`. The image takes a tag, as `ghcr.io/reylosql/reylo:0.8.3`.
+The scripts take `REYLO_VERSION={{version}}`. The image takes a tag, as `ghcr.io/reylosql/reylo:{{version}}`.
 
 Each command reads the database your project names, as the type check does:
 

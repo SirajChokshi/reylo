@@ -4,9 +4,9 @@ import path from 'node:path';
 import { createProcessor } from '@mdx-js/mdx';
 import { remarkCodeTab } from 'darjeeling/mdx';
 import type { Plugin } from 'vite';
+import { builtContent } from './built-content.ts';
 import { SHOW_RUST } from './languages.ts';
 import { pageFiles } from './page-files.ts';
-import { rustContent } from './rust-content.ts';
 import { isErrorExample, renderErrors } from './sql-errors.ts';
 import { declarations, tablesMeta } from './table-hovers.ts';
 import { formatType, resultType } from '../../src/type-format.ts';
@@ -385,10 +385,10 @@ const jsx = (name: string, attributes: [string, string | null][], children: MdNo
   children,
 });
 
-/** A file's tree as Darjeeling has it when this plugin runs: its Rust content left out where the docs leave Rust out (lib/rust-content.ts), MDX parsed, then code tabs grouped. */
+/** A file's tree as Darjeeling has it when this plugin runs: as the site builds it (lib/built-content.ts), MDX parsed, then code tabs grouped. */
 export function parsePage(file: string): MdNode {
   // Darjeeling takes the frontmatter off before it parses; blank lines keep the line numbers.
-  const text = rustContent(readFileSync(file, 'utf8')).replace(/^---\n[\s\S]*?\n---\n/, (m) => '\n'.repeat(m.split('\n').length - 1));
+  const text = builtContent(readFileSync(file, 'utf8')).replace(/^---\n[\s\S]*?\n---\n/, (m) => '\n'.repeat(m.split('\n').length - 1));
   const processor = createProcessor();
   const tree = processor.parse(text) as unknown as MdNode;
   (remarkCodeTab as unknown as (this: unknown) => (tree: MdNode) => void).call(processor)(tree);
