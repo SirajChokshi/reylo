@@ -944,8 +944,7 @@ export function PlayApp({ data, connect, theme, labels, home, github, api, about
             </Code>
           </div>
           {edits.length > 0 && (
-            <div className="play-edits" role="group" aria-label="Try an edit">
-              <span className="play-label">Try an edit</span>
+            <div className="play-edits" role="group" aria-label="Edits">
               {edits.map((edit, n) => {
                 const on = isOn(edit, original(edit), reading(edit));
                 const unusable = toggle(edit, original(edit), reading(edit)) === undefined || (edit.target === 'schema' && (!schemaEditable || !ready || applying || schemaEditing || linkLoading));
