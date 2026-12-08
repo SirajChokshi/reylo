@@ -171,7 +171,7 @@ create table app.repos (
 );
 ```
 
-Running `reylo migrate dev` or `reylo migrate lock` records `schemas: [app]` in `reylo/reylo.lock`. The history table lives at `app.__reylo_migrations`, so multiple Reylo projects can deploy into one database.
+Running `reylo migrate dev` or `reylo migrate lock` records `schemas: [app]` in `reylo/reylo.lock`. When the first migration creates `app`, the history table lives at `app.__reylo_migrations`, letting multiple Reylo projects share one database.
 
 To adopt one schema on a shared database, or move an existing project out of `public`:
 
@@ -189,6 +189,8 @@ Moving tables out of `public` generates `set schema` statements that keep your r
 create schema app;
 alter table events set schema app;
 ```
+
+The move works for existing databases, though new installs replay earlier migrations in `public` and keep history there. Once every database has moved, squash into one migration creating `app`, for example with `reylo migrate init`. Then run `reylo migrate history push` on each deployed database to record over its old history.
 
 How schema ownership behaves on Postgres:
 
