@@ -407,7 +407,7 @@ function Tabs({ tab, onTab }: { tab: Tab; onTab(tab: Tab): void }) {
             if (focused) requestAnimationFrame(() => document.querySelector<HTMLElement>(`.${t === 'query' ? 'play-query' : 'play-schema-pane'} .play-tab[aria-pressed='true']`)?.focus());
           }}
         >
-          {t === 'query' ? 'Query' : 'Schema'}
+          <span className="play-ink">{t === 'query' ? 'Query' : 'Schema'}</span>
         </button>
       ))}
     </div>
@@ -963,10 +963,10 @@ export function PlayApp({ data, connect, theme, labels, home, github, api, about
           <div className="play-pane-head play-types-head">
             {hasJson && <div className="play-tabs" role="group" aria-label="Types as">
               <button type="button" className="play-tab" aria-pressed={view === 'ts'} onClick={() => showAs('ts')}>
-                TypeScript
+                <span className="play-ink">TypeScript</span>
               </button>
               <button type="button" className="play-tab" aria-pressed={view === 'json'} onClick={() => showAs('json')}>
-                JSON
+                <span className="play-ink">JSON</span>
               </button>
             </div>}
             {!hasJson && <span className="play-label">Types</span>}
