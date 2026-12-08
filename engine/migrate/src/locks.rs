@@ -40,6 +40,9 @@ pub struct Existing {
     /// Unqualified stored names of user/extension functions marked `volatile` (`provolatile = 'v'`):
     /// a `check` calling one is skipped so the pre-check never executes side effects twice.
     pub volatile_functions: BTreeSet<String>,
+    /// Qualified names of tables in an inheritance tree, a parent's or a partition's: a not null one
+    /// of them gets reaches the others, where a key or an identity refuses it while `not valid`.
+    pub inherited: BTreeSet<String>,
 }
 
 /// A foreign key of a table that has rows.
@@ -147,10 +150,12 @@ pub async fn existing(db: &mut Db) -> Result<Existing, Error> {
     let volatile_functions = db
         .rows("select distinct p.proname as name from pg_proc p join pg_namespace n on n.oid = p.pronamespace where p.provolatile = 'v' and n.nspname not in ('pg_catalog', 'information_schema')")
         .await?;
+    let inherited = db.rows(&format!("select distinct format('%I.%I', n.nspname, c.relname) as qualified from (select inhrelid as r from pg_inherits union select inhparent from pg_inherits) i join pg_class c on c.oid = i.r join pg_namespace n on n.oid = c.relnamespace where {OWN}")).await?;
     let mut out = Existing {
         names: names.iter().map(|r| r.text("stored").to_string()).collect(),
         force_rls: force_rls.iter().map(|r| r.text("qualified").to_string()).collect(),
         volatile_functions: volatile_functions.iter().map(|r| r.text("name").to_string()).collect(),
+        inherited: inherited.iter().map(|r| r.text("qualified").to_string()).collect(),
         ..Existing::default()
     };
     for r in names.iter().filter(|r| r.flag("table")) {
@@ -292,6 +297,11 @@ fn needs_not_null(trees: &[Option<N>]) -> BTreeMap<(String, String), usize> {
             let Some(N::AlterTableCmd(cmd)) = &cmd.node else { continue };
             if is(cmd.subtype, At::AtAddIdentity) {
                 out.insert((rel.clone(), cmd.name.clone()));
+            } else if is(cmd.subtype, At::AtReplicaIdentity) {
+                // Only an index's identity needs its columns not null, which the statement doesn't name.
+                if matches!(cmd.def.as_ref().and_then(|d| d.node.as_ref()), Some(N::ReplicaIdentityStmt(r)) if r.identity_type == "i") {
+                    out.insert((rel.clone(), "*".to_string()));
+                }
             } else if is(cmd.subtype, At::AtAddInherit) {
                 // A table that takes a parent must have its not nulls already: every column of it.
                 out.insert((rel.clone(), "*".to_string()));
@@ -606,7 +616,7 @@ impl Build {
 
 /// `statement` (whose parse tree is `tree`) in the shape that holds no lock that blocks writes to a
 /// table in `tables` while it reads every row.
-fn shape(k: usize, statement: &str, tree: Option<&N>, tables: &BTreeMap<String, String>, needs_not_null: &BTreeMap<(String, String), usize>) -> Shape {
+fn shape(k: usize, statement: &str, tree: Option<&N>, tables: &BTreeMap<String, String>, needs_not_null: &BTreeMap<(String, String), usize>, inherited: &BTreeSet<String>) -> Shape {
     let kept = || Shape::Kept;
     let Some(node) = tree else { return kept() };
     match node {
@@ -619,6 +629,25 @@ fn shape(k: usize, statement: &str, tree: Option<&N>, tables: &BTreeMap<String, 
                 let Some(N::Constraint(c)) = cmd.def.as_ref().and_then(|d| d.node.as_ref()) else { return kept() };
                 if c.conname.is_empty() || c.skip_validation {
                     return kept();
+                }
+                // A not null of its own name (Postgres 18) is added `not valid` and validated later,
+                // as a check is; but where a statement needs the column not null, as `set not null`
+                // below.
+                if is(c.contype, ConstrType::ConstrNotnull) {
+                    if inherited.contains(table) {
+                        return kept();
+                    }
+                    let [key] = c.keys.as_slice() else { return kept() };
+                    let Some(N::String(column)) = &key.node else { return kept() };
+                    let column = column.sval.clone();
+                    let needed = [column.clone(), "*".to_string()].into_iter().filter_map(|c| needs_not_null.get(&(rel.clone(), c)).copied()).min();
+                    if needed.is_some_and(|j| j <= k) {
+                        return kept();
+                    }
+                    let only = c.is_no_inherit || !a.relation.as_ref().is_some_and(|r| r.inh);
+                    let from = if only { format!("only {rel}") } else { rel.clone() };
+                    let precheck = Some(Precheck { table: table.clone(), from, rel: rel.clone(), columns: BTreeSet::from([column.clone()]), kind: PrecheckKind::NotNull { column } });
+                    return Shape::Later(format!("{} not valid", statement.trim_end()), format!("alter table {rel} validate constraint {}", quote_ident(&c.conname)), vec![], precheck, needed);
                 }
                 // Added without reading a row, then validated later, which blocks no writes.
                 if is(c.contype, ConstrType::ConstrCheck) || is(c.contype, ConstrType::ConstrForeign) {
@@ -1119,7 +1148,7 @@ fn plan_lock_safe(plan: &Plan, existing: &Existing, build_first: bool, strict_ch
         .collect();
     let tables: BTreeMap<String, String> = existing.tables.iter().filter(|(_, t)| !made.contains(*t)).map(|(k, v)| (k.clone(), v.clone())).collect();
     let needs_not_null = needs_not_null(&trees);
-    let mut shapes: Vec<Option<Shape>> = plan.statements.iter().zip(&trees).enumerate().map(|(k, (s, t))| (!s.starts_with("--") && s != crate::diff::COMMIT).then(|| shape(k, s, t.as_ref(), &tables, &needs_not_null))).collect();
+    let mut shapes: Vec<Option<Shape>> = plan.statements.iter().zip(&trees).enumerate().map(|(k, (s, t))| (!s.starts_with("--") && s != crate::diff::COMMIT).then(|| shape(k, s, t.as_ref(), &tables, &needs_not_null, &existing.inherited))).collect();
 
     // Each table's drops of an index or a key wait for its last build, which they then follow in one
     // transaction: the foreign keys on the keys it drops, the drops, what takes each new index in
@@ -1509,7 +1538,13 @@ pub fn has_unvalidated_check(files: &[String], existing: &Existing) -> bool {
                                 let Some(N::Constraint(c)) = cmd.def.as_ref().and_then(|d| d.node.as_ref()) else { continue };
                                 if (is(c.contype, ConstrType::ConstrCheck) || is(c.contype, ConstrType::ConstrNotnull)) && c.skip_validation && !c.conname.is_empty() {
                                     let guarded = guarded_checks.contains(&(table.clone(), c.conname.clone()))
-                                        || not_null_expr_column(c.raw_expr.as_deref()).is_some_and(|col| guarded_not_nulls.contains(&(table.clone(), col)));
+                                        || not_null_expr_column(c.raw_expr.as_deref()).or_else(|| match c.keys.as_slice() {
+                                            [k] if is(c.contype, ConstrType::ConstrNotnull) => match &k.node {
+                                                Some(N::String(s)) => Some(s.sval.clone()),
+                                                _ => None,
+                                            },
+                                            _ => None,
+                                        }).is_some_and(|col| guarded_not_nulls.contains(&(table.clone(), col)));
                                     if !guarded {
                                         added.push((file_idx, table.clone(), c.conname.clone()));
                                     }
@@ -1543,7 +1578,8 @@ pub struct Hazard {
 pub(crate) struct Watched {
     /// The locks it holds on a table with rows for as long as it reads them all.
     pub hazards: Vec<Hazard>,
-    /// Those it may hold, where the database couldn't be asked.
+    /// Those it may hold: where the database couldn't be asked, or where Postgres may skip the read
+    /// or a refusal would stop what passed before. Said, never refused.
     pub unknown: Vec<Hazard>,
 }
 
@@ -2891,6 +2927,24 @@ pub(crate) async fn run_watched(db: &mut Db, m: &Migration) -> Result<Watched, E
         Keyed(String, String, String, BTreeSet<String>, BTreeSet<(String, String)>, BTreeSet<(String, String)>),
     }
     let mut named_events: Vec<Named> = Vec::new();
+    // What reads every row with writes blocked but that a refusal would newly stop, said rather than
+    // refused: (table, what).
+    let mut unknown: Vec<Hazard> = Vec::new();
+    let mut warn = |table: &str, what: String| {
+        let hazard = Hazard { table: table.to_string(), what };
+        if !unknown.contains(&hazard) {
+            unknown.push(hazard);
+        }
+    };
+    // The tables given a partition, in the file's order: the parent as written, the partition as
+    // the catalog names it where it was there before, whether it is made as one (which locks the
+    // parent too) rather than attached, and whether it is the default. A default partition, there
+    // before or attached earlier in the file, is read for rows of the new one's bound.
+    let mut partitioned: Vec<(String, Option<String>, bool, bool)> = Vec::new();
+    // The columns given a new type, which keep their checks and foreign keys, and those given a new
+    // expression: (table, column).
+    let mut retyped: Vec<(String, String)> = Vec::new();
+    let mut expressed: Vec<(String, String)> = Vec::new();
     let mut add = |table: &str, what: String| {
         let hazard = Hazard { table: table.to_string(), what };
         if !hazards.contains(&hazard) {
@@ -2903,49 +2957,194 @@ pub(crate) async fn run_watched(db: &mut Db, m: &Migration) -> Result<Watched, E
         for raw in &result.protobuf.stmts {
             match raw.stmt.as_ref().and_then(|s| s.node.as_ref()) {
                 Some(N::AlterTableStmt(a)) => {
+                    // A table attached as a partition is read whether its parent was there before or
+                    // is made in the file.
+                    for cmd in &a.cmds {
+                        let Some(N::AlterTableCmd(cmd)) = &cmd.node else { continue };
+                        if !is(cmd.subtype, At::AtAttachPartition) {
+                            continue;
+                        }
+                        let Some(N::PartitionCmd(pc)) = cmd.def.as_ref().and_then(|d| d.node.as_ref()) else { continue };
+                        let Some(part) = pc.name.as_ref() else { continue };
+                        let written = a.relation.as_ref().map(named).unwrap_or_default();
+                        partitioned.push((written, resolve(&named(part)), false, pc.bound.as_ref().is_some_and(|b| b.is_default)));
+                    }
                     let Some(table) = a.relation.as_ref().and_then(|r| resolve(&named(r))) else { continue };
                     let mut locks = false;
                     for cmd in &a.cmds {
                         let Some(N::AlterTableCmd(cmd)) = &cmd.node else { continue };
-                        if is(cmd.subtype, At::AtValidateConstraint) {
-                            // A validation alone blocks no writes, but under a lock the file
-                            // already holds it reads every row with writes blocked.
-                            if locked.contains(&table) {
-                                add(&table, format!("checks every row of {table} while an earlier statement's lock blocks writes to it"));
-                            }
-                            validated.insert((table.clone(), cmd.name.clone()));
-                            continue;
+                        let Ok(kind) = At::try_from(cmd.subtype) else { continue };
+                        if kind != At::AtValidateConstraint {
+                            locks = true;
                         }
-                        locks = true;
-                        if is(cmd.subtype, At::AtAddConstraint) {
-                            let Some(N::Constraint(c)) = cmd.def.as_ref().and_then(|d| d.node.as_ref()) else { continue };
-                            if is(c.contype, ConstrType::ConstrCheck) && !c.skip_validation {
-                                add(&table, format!("checks every row of {table} while it blocks reads and writes to it"));
-                            } else if is(c.contype, ConstrType::ConstrForeign) && !c.skip_validation {
-                                add(&table, format!("checks every row of {table} while it blocks writes to it"));
-                            } else if (is(c.contype, ConstrType::ConstrUnique) || is(c.contype, ConstrType::ConstrPrimary) || is(c.contype, ConstrType::ConstrExclusion)) && c.indexname.is_empty() {
-                                add(&table, format!("builds an index on {table} while it blocks reads and writes to it"));
-                            } else if !c.indexname.is_empty() {
-                                // The index takes the constraint's name.
-                                made.insert(c.conname.clone());
-                                if is(c.contype, ConstrType::ConstrPrimary) {
-                                    let set = nulled.iter().filter(|(t, _)| *t == table).map(|(_, column)| column.clone()).collect();
-                                    let written = a.relation.as_ref().map(named).unwrap_or_default();
-                                    named_events.push(Named::Keyed(written, table.clone(), c.indexname.clone(), set, validated.clone(), dropped.clone()));
+                        // Every kind of change is named here, so that one Postgres adds fails to
+                        // compile until it is said whether it reads every row under its lock. A
+                        // rewrite, and an index built again, are read off the storage after the file.
+                        match kind {
+                            At::AtValidateConstraint => {
+                                // A validation alone blocks no writes, but under a lock the file
+                                // already holds it reads every row with writes blocked.
+                                if locked.contains(&table) {
+                                    add(&table, format!("checks every row of {table} while an earlier statement's lock blocks writes to it"));
+                                }
+                                validated.insert((table.clone(), cmd.name.clone()));
+                            }
+                            At::AtAddConstraint => {
+                                let Some(N::Constraint(c)) = cmd.def.as_ref().and_then(|d| d.node.as_ref()) else { continue };
+                                if is(c.contype, ConstrType::ConstrCheck) && !c.skip_validation {
+                                    add(&table, format!("checks every row of {table} while it blocks reads and writes to it"));
+                                } else if is(c.contype, ConstrType::ConstrForeign) && !c.skip_validation {
+                                    add(&table, format!("checks every row of {table} while it blocks writes to it"));
+                                } else if is(c.contype, ConstrType::ConstrNotnull) && !c.skip_validation {
+                                    // A not null of its own name reads every row, unless the column
+                                    // is already proven not null.
+                                    let column = match c.keys.as_slice() {
+                                        [k] => match &k.node {
+                                            Some(N::String(s)) => s.sval.clone(),
+                                            _ => continue,
+                                        },
+                                        _ => continue,
+                                    };
+                                    let proven = nulled.contains(&(table.clone(), column.clone())) || proofs.get(&(table.clone(), column.clone())).is_some_and(|(name, valid)| !dropped.contains(&(table.clone(), name.clone())) && (*valid || validated.contains(&(table.clone(), name.clone()))));
+                                    nulled.insert((table.clone(), column.clone()));
+                                    if !proven {
+                                        warn(&table, format!("checks every row of {table} for a null in {} while it blocks reads and writes to it", quote_ident(&column)));
+                                    }
+                                } else if (is(c.contype, ConstrType::ConstrUnique) || is(c.contype, ConstrType::ConstrPrimary) || is(c.contype, ConstrType::ConstrExclusion)) && c.indexname.is_empty() {
+                                    add(&table, format!("builds an index on {table} while it blocks reads and writes to it"));
+                                } else if !c.indexname.is_empty() {
+                                    // The index takes the constraint's name.
+                                    made.insert(c.conname.clone());
+                                    if is(c.contype, ConstrType::ConstrPrimary) {
+                                        let set = nulled.iter().filter(|(t, _)| *t == table).map(|(_, column)| column.clone()).collect();
+                                        let written = a.relation.as_ref().map(named).unwrap_or_default();
+                                        named_events.push(Named::Keyed(written, table.clone(), c.indexname.clone(), set, validated.clone(), dropped.clone()));
+                                    }
                                 }
                             }
-                        } else if is(cmd.subtype, At::AtDropConstraint) {
-                            dropped.insert((table.clone(), cmd.name.clone()));
-                        } else if is(cmd.subtype, At::AtSetNotNull) {
-                            nulled.insert((table.clone(), cmd.name.clone()));
-                            let proven = proofs.get(&(table.clone(), cmd.name.clone())).is_some_and(|(name, valid)| *valid || validated.contains(&(table.clone(), name.clone())));
-                            if !proven {
-                                add(&table, format!("checks every row of {table} for a null in {} while it blocks reads and writes to it", quote_ident(&cmd.name)));
+                            At::AtDropConstraint => {
+                                dropped.insert((table.clone(), cmd.name.clone()));
                             }
+                            At::AtDropNotNull => {
+                                nulled.remove(&(table.clone(), cmd.name.clone()));
+                            }
+                            At::AtSetNotNull => {
+                                nulled.insert((table.clone(), cmd.name.clone()));
+                                let proven = proofs.get(&(table.clone(), cmd.name.clone())).is_some_and(|(name, valid)| *valid || validated.contains(&(table.clone(), name.clone())));
+                                if !proven {
+                                    add(&table, format!("checks every row of {table} for a null in {} while it blocks reads and writes to it", quote_ident(&cmd.name)));
+                                }
+                            }
+                            // A column added with a constraint of its own is checked against every row: a
+                            // foreign key only where the column has a default to check, and a not null
+                            // only on a virtual column, which no default fills.
+                            At::AtAddColumn => {
+                                let Some(N::ColumnDef(def)) = cmd.def.as_ref().and_then(|d| d.node.as_ref()) else { continue };
+                                let constraints: Vec<&syntax::postgres::protobuf::Constraint> = def.constraints.iter().filter_map(|c| match &c.node {
+                                    Some(N::Constraint(c)) => Some(c.as_ref()),
+                                    _ => None,
+                                }).collect();
+                                let of = |kind: ConstrType| constraints.iter().any(|c| is(c.contype, kind));
+                                let defaulted = def.raw_default.is_some() || of(ConstrType::ConstrDefault);
+                                let virtual_column = constraints.iter().any(|c| is(c.contype, ConstrType::ConstrGenerated) && c.generated_kind == "v");
+                                let reads = constraints.iter().any(|c| {
+                                    !c.skip_validation
+                                        && ([ConstrType::ConstrCheck, ConstrType::ConstrUnique, ConstrType::ConstrPrimary, ConstrType::ConstrExclusion].into_iter().any(|k| is(c.contype, k))
+                                            || (is(c.contype, ConstrType::ConstrForeign) && defaulted && !of(ConstrType::ConstrAttrNotEnforced))
+                                            || (is(c.contype, ConstrType::ConstrNotnull) && virtual_column))
+                                });
+                                if reads {
+                                    warn(&table, format!("checks every row of {table} against column {}'s constraints while it blocks reads and writes to it", quote_ident(&def.colname)));
+                                }
+                            }
+                            // A foreign key made enforced again checks every row; a not null made
+                            // inheritable checks every child's.
+                            At::AtAlterConstraint => {
+                                if let Some(N::AtalterConstraint(c)) = cmd.def.as_ref().and_then(|d| d.node.as_ref()) {
+                                    if c.alter_enforceability && c.is_enforced {
+                                        warn(&table, format!("may check every row of {table} against {} while it blocks reads and writes to it", quote_ident(&c.conname)));
+                                    }
+                                    if c.alter_inheritability && !c.noinherit {
+                                        warn(&table, format!("may check every row of {table}'s children against {} while it blocks reads and writes to them", quote_ident(&c.conname)));
+                                    }
+                                }
+                            }
+                            // The partition attached is checked against its bound, and a default
+                            // partition for rows of it, unless a check proves them: read above, with
+                            // a parent made in the file too.
+                            At::AtAttachPartition => {}
+                            // Catalog changes that read no row.
+                            At::AtAddColumnToView
+                            | At::AtColumnDefault
+                            | At::AtDropExpression
+                            | At::AtSetStatistics
+                            | At::AtSetOptions
+                            | At::AtResetOptions
+                            | At::AtSetStorage
+                            | At::AtSetCompression
+                            | At::AtDropColumn
+                            | At::AtAlterColumnGenericOptions
+                            | At::AtChangeOwner
+                            | At::AtClusterOn
+                            | At::AtDropCluster
+                            | At::AtDropOids
+                            | At::AtSetRelOptions
+                            | At::AtResetRelOptions
+                            | At::AtReplaceRelOptions
+                            | At::AtEnableTrig
+                            | At::AtEnableAlwaysTrig
+                            | At::AtEnableReplicaTrig
+                            | At::AtDisableTrig
+                            | At::AtEnableTrigAll
+                            | At::AtDisableTrigAll
+                            | At::AtEnableTrigUser
+                            | At::AtDisableTrigUser
+                            | At::AtEnableRule
+                            | At::AtEnableAlwaysRule
+                            | At::AtEnableReplicaRule
+                            | At::AtDisableRule
+                            | At::AtAddInherit
+                            | At::AtDropInherit
+                            | At::AtAddOf
+                            | At::AtDropOf
+                            | At::AtReplicaIdentity
+                            | At::AtEnableRowSecurity
+                            | At::AtDisableRowSecurity
+                            | At::AtForceRowSecurity
+                            | At::AtNoForceRowSecurity
+                            | At::AtGenericOptions
+                            | At::AtDetachPartition
+                            | At::AtDetachPartitionFinalize
+                            | At::AtAddIdentity
+                            | At::AtSetIdentity
+                            | At::AtDropIdentity => {}
+                            // A column's new type rewrites the table or builds its indexes again,
+                            // which the storage after the file says; without either, its checks and
+                            // foreign keys are still checked against every row.
+                            At::AtAlterColumnType => {
+                                retyped.push((table.clone(), cmd.name.clone()));
+                            }
+                            // A stored column's new expression rewrites the table; a virtual one's is
+                            // read for nulls where the column is not null.
+                            At::AtSetExpression => {
+                                expressed.push((table.clone(), cmd.name.clone()));
+                            }
+                            // Rewrites, which the storage after the file says: the table's
+                            // persistence, access method or tablespace.
+                            At::AtSetLogged | At::AtSetUnLogged | At::AtSetAccessMethod | At::AtSetTableSpace => {}
+                            // Kinds Postgres makes for itself as it runs a statement, never parsed
+                            // from one.
+                            At::Undefined | At::AtCookedColumnDefault | At::AtAddIndex | At::AtReAddIndex | At::AtReAddConstraint | At::AtReAddDomainConstraint | At::AtAddIndexConstraint | At::AtReAddComment | At::AtReAddStatistics => {}
                         }
                     }
                     if locks {
                         locked.insert(table);
+                    }
+                }
+                // A partition made of a table that has a default partition: that one is read.
+                Some(N::CreateStmt(c)) if c.partbound.is_some() => {
+                    if let Some(Some(N::RangeVar(parent))) = c.inh_relations.first().map(|r| r.node.as_ref()) {
+                        partitioned.push((named(parent), None, true, c.partbound.as_ref().is_some_and(|b| b.is_default)));
                     }
                 }
                 Some(N::IndexStmt(i)) => {
@@ -2990,6 +3189,69 @@ pub(crate) async fn run_watched(db: &mut Db, m: &Migration) -> Result<Watched, E
         }
         }
     });
+    // The default partition a table there before became earlier in the file, by its parent as written.
+    let mut attached_defaults: BTreeMap<String, String> = BTreeMap::new();
+    for (parent, attached, made, is_default) in &partitioned {
+        let literal = |s: &str| format!("'{}'", s.replace('\'', "''"));
+        let catalogs = db
+            .rows(&format!("select c.oid::regclass::text as d from pg_partitioned_table p join pg_class c on c.oid = p.partdefid where p.partrelid = to_regclass({})", literal(parent)))
+            .await
+            .ok()
+            .and_then(|r| r.first().map(|r| r.text("d").to_string()))
+            .and_then(|d| resolve(&d));
+        let default = attached_defaults.get(parent).cloned().or(catalogs);
+        if *is_default {
+            if let Some(part) = attached {
+                attached_defaults.insert(parent.clone(), part.clone());
+            }
+        }
+        if let Some(part) = attached {
+            warn(part, format!("may read every row of {part} to check its partition bound and build {parent}'s indexes on it, while it blocks reads and writes to it"));
+        }
+        if let Some(default) = default.filter(|d| Some(d) != attached.as_ref()) {
+            // Made as a partition, the parent is locked too; attached, the default partition alone.
+            let blocks = if *made { format!("{parent} and its partitions") } else { "it".to_string() };
+            warn(&default, format!("may read every row of {default}, the default partition, for rows of the new bound while it blocks reads and writes to {blocks}"));
+        }
+    }
+    // What a column's new type or expression checks against every row, read before the file runs
+    // (a rename after it changes no constraint): its own checks and foreign keys, and those of the
+    // tables whose foreign keys reference it; a virtual not null column's new expression. Said
+    // where the table the read is of wasn't copied, which says that already.
+    let mut column_reads: Vec<Hazard> = Vec::new();
+    for (table, column) in &retyped {
+        let literal = |s: &str| format!("'{}'", s.replace('\'', "''"));
+        let rows = db
+            .rows(&format!(
+                "select distinct co.conrelid::regclass::text as t, co.conrelid = r.oid as own from (select to_regclass({}) as oid) r join pg_attribute a on a.attrelid = r.oid and a.attname = {} \
+                join pg_constraint co on co.convalidated and ((co.conrelid = r.oid and co.contype in ('c', 'f') and a.attnum = any(co.conkey)) or (co.confrelid = r.oid and co.contype = 'f' and a.attnum = any(co.confkey)))",
+                literal(table),
+                literal(column)
+            ))
+            .await
+            .unwrap_or_default();
+        for r in rows {
+            let read = r.text("t").to_string();
+            let what = if r.flag("own") {
+                format!("may check every row of {read} against the checks and foreign keys on {} while it blocks reads and writes to it", quote_ident(column))
+            } else {
+                format!("may check every row of {read} against its foreign keys to {table} while it blocks reads and writes to it")
+            };
+            column_reads.push(Hazard { table: read, what });
+        }
+    }
+    for (table, column) in &expressed {
+        let literal = |s: &str| format!("'{}'", s.replace('\'', "''"));
+        let read = db
+            .rows(&format!("select (attgenerated = 'v' and attnotnull)::text as read from pg_attribute where attrelid = to_regclass({}) and attname = {}", literal(table), literal(column)))
+            .await
+            .ok()
+            .and_then(|r| r.first().map(|r| r.text("read") == "true"))
+            .unwrap_or(false);
+        if read {
+            column_reads.push(Hazard { table: table.clone(), what: format!("checks every row of {table} for a null in {} while it blocks reads and writes to it", quote_ident(column)) });
+        }
+    }
     // Which index each name the file has moved names, by its schema as the catalog resolves it: the
     // catalog's under its name before the file ran, or the key columns of one the file made. A name
     // with no entry is the catalog's own; one the file moved its index out of holds none.
@@ -3174,6 +3436,11 @@ pub(crate) async fn run_watched(db: &mut Db, m: &Migration) -> Result<Watched, E
             hazards.push(Hazard { table: table.clone(), what: format!("rewrites {table}, copying every row while it blocks reads and writes to it") });
         }
     }
+    for hazard in column_reads {
+        if !copied.contains(&hazard.table) && !unknown.contains(&hazard) {
+            unknown.push(hazard);
+        }
+    }
     // Postgres builds an index again under its name with a new oid, so an index is followed by its
     // name: there with other storage, where the file didn't make one of that name itself.
     let rebuilt = |name: &str, s: &Stored| after.get(name).is_some_and(|a| a.kind == "i" && (a.oid != s.oid || a.file != s.file));
@@ -3186,7 +3453,7 @@ pub(crate) async fn run_watched(db: &mut Db, m: &Migration) -> Result<Watched, E
             }
         }
     }
-    Ok(hazards.into())
+    Ok(Watched { hazards, unknown })
 }
 
 #[cfg(test)]
@@ -3633,6 +3900,23 @@ mod tests {
                 strings(&["alter table v validate constraint r_not_null", "alter table v alter column r set not null", "alter table v drop constraint r_not_null", "alter table v add constraint v_pkey primary key using index v_pkey"]),
             ]
         );
+    }
+
+    #[test]
+    fn adds_a_named_not_null_not_valid_and_validates_it_later() {
+        let files = lock_safe(&plan(&["alter table h add constraint h_a_named not null a no inherit"]), &existing(&["h"])).unwrap();
+        assert_eq!(
+            files,
+            vec![
+                strings(&["do $$\nbegin\n  if exists (select 1 from only h where a is not distinct from null) then\n    raise exception 'existing rows in h have null values in column \"a\"'\n      using errcode = 'not_null_violation', table = 'h', column = 'a';\n  end if;\nend $$", "alter table h add constraint h_a_named not null a no inherit not valid"]),
+                strings(&["alter table h validate constraint h_a_named"]),
+            ]
+        );
+        // One a primary key needs is validated in the file that adds the key.
+        let files = lock_safe_with(&plan(&["alter table z add constraint z_a_named not null a", "alter table z add constraint z_pkey primary key (a)"]), &existing(&["z"]), false).unwrap();
+        assert_eq!(files[2], strings(&["alter table z validate constraint z_a_named", "alter table z add constraint z_pkey primary key using index z_pkey"]));
+        // One an identity needs stays where it is.
+        assert_eq!(lock_safe(&plan(&["alter table y add constraint y_id_named not null id", "alter table y alter column id add generated always as identity"]), &existing(&["y"])), None);
     }
 
     #[test]
