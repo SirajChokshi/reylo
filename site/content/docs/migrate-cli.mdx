@@ -81,7 +81,7 @@ $ reylo migrate init
     reylo migrate new <name>
 ```
 
-It reads every schema. Pass `--schema` to read only the schemas you name and any they refer to. Where its own SQL can't reproduce your schema exactly, it falls back to the database's dump. On Postgres, that needs `pg_dump` matching your server's version or newer.
+It reads every schema. Pass `--schema` to read only the schemas you name and any they refer to. It refuses a database whose history already holds migrations other than this `init.sql`, so one project never records over another's. Where its own SQL can't reproduce your schema exactly, it falls back to the database's dump. On Postgres, that needs `pg_dump` matching your server's version or newer.
 
 It leaves out the history tables of other migration tools, as it leaves out its own:
 
