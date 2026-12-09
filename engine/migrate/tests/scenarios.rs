@@ -13115,7 +13115,19 @@ async fn a_migration_that_drops_the_history_is_rolled_back() {
     p.url = dev.clone();
     p.schema("create schema app2;\ncreate table app2.t (id integer primary key);");
     p.file("20261202000000_move.sql", "create schema app2;\nalter table app.t set schema app2;\ndrop schema app cascade;");
-    assert_eq!(p.dev().await, 0, "{}", p.peek());
+    // Development keeps the history in `app` too, so the drop is refused there as it is at deploy.
+    p.output();
+    assert_eq!(p.dev().await, 1, "{}", p.peek());
+    assert_has!(p.output(), r"20261202000000_move\.sql drops app\.__reylo_migrations, the project's history");
+    assert_eq!(p.rows("select name from app.__reylo_migrations where applied_at is not null").await.len(), 1);
+    // Locked as development would have, with the schemas it recorded.
+    let names = ["20261201000000_app.sql", "20261202000000_move.sql"];
+    let texts: Vec<(String, String)> = names.iter().map(|n| (n.to_string(), std::fs::read_to_string(p.dir.join("migrations").join(n)).unwrap())).collect();
+    let reylo_migrate::lock::State::Lock(before) = reylo_migrate::lock::read(&p.dir.join(reylo_migrate::lock::LOCK)) else { panic!("{}", lock_text(&p)) };
+    let entries = reylo_migrate::lock::chain(texts.iter().map(|(n, t)| (n.as_str(), t.as_str())));
+    let schema = Some(reylo_migrate::lock::schema_sum(&entries.last().unwrap().sum, &std::fs::read_to_string(p.dir.join("schema.sql")).unwrap()));
+    let _ = before.schema;
+    reylo_migrate::lock::write(&p.dir.join(reylo_migrate::lock::LOCK), &reylo_migrate::lock::Lock { schema, schemas: before.schemas, entries }).unwrap();
     p.url = prod.url.clone();
     p.output();
     assert_eq!(p.migrate().await, 1);
@@ -13281,4 +13293,82 @@ async fn history_pull_of_a_move_leaves_the_schema_it_left() {
     assert_eq!(p.migrate().await, 0, "{}", p.peek());
     forget(&dev).await;
     forget(&prod.url).await;
+}
+
+/// On Postgres, development keeps a project's history where deploy does: in the schema its first
+/// migration makes, so a second project started on that database neither records over it nor has
+/// the first project's `migrate dev` rewind its rows away.
+#[tokio::test(flavor = "current_thread")]
+async fn development_keeps_history_in_the_schema_the_first_migration_makes() {
+    let Some(mut p) = P::new(Dialect::Postgres).await else { return };
+    let Some(prod) = P::new(Dialect::Postgres).await else { return };
+    let dev = p.url.clone();
+    p.linear();
+    let app = "create schema app;\ncreate table app.repos (id integer primary key, name text not null);";
+    p.schema(app);
+    p.file("20261201000000_app.sql", app);
+    assert_eq!(p.dev().await, 0, "{}", p.peek());
+    assert_eq!(history_schemas(&p).await, ["app"]);
+    assert_eq!(p.rows("select name from app.__reylo_migrations").await[0].text("name"), "20261201000000_app.sql");
+    p.exec("insert into app.repos values (1, 'kept');").await;
+    p.url = prod.url.clone();
+    assert_eq!(p.migrate().await, 0, "{}", p.peek());
+    assert_eq!(history_schemas(&prod).await, ["app"]);
+    p.url = dev.clone();
+    // A later migration is recorded in the same history.
+    let stars = "alter table app.repos add column stars integer;";
+    p.schema(&format!("{app}\n{stars}"));
+    p.file("20261202000000_stars.sql", stars);
+    assert_eq!(p.dev().await, 0, "{}", p.peek());
+    assert_eq!(history_schemas(&p).await, ["app"]);
+    assert_eq!(p.rows("select name from app.__reylo_migrations order by name").await.iter().map(|r| r.text("name").to_string()).collect::<Vec<_>>(), ["20261201000000_app.sql", "20261202000000_stars.sql"]);
+    // A second project started on this database would record its init.sql over that history.
+    let mut other = P::sibling(&p);
+    other.output();
+    assert_eq!(other.run(async |o, log| reylo_migrate::init(o, &[], log).await).await, 1, "{}", other.peek());
+    assert_has!(other.output(), r"holds migrations another project recorded");
+    assert!(!other.dir.join("migrations").join("init.sql").exists());
+    assert_eq!(p.rows("select name from app.__reylo_migrations order by name").await.len(), 2);
+    p.output();
+    assert_eq!(p.dev().await, 0, "{}", p.peek());
+    assert_eq!(p.rows("select name from app.repos").await[0].text("name"), "kept");
+    assert_eq!(p.status().await, 0, "{}", p.peek());
+    forget(&dev).await;
+    forget(&prod.url).await;
+}
+
+/// On Postgres, a project whose migrations use `public` keeps its development history there.
+#[tokio::test(flavor = "current_thread")]
+async fn development_history_of_public_tables_stays_in_public() {
+    let Some(mut p) = P::new(Dialect::Postgres).await else { return };
+    p.linear();
+    p.schema("create table events (id integer primary key);");
+    p.file("20261201000000_events.sql", "create table events (id integer primary key);");
+    assert_eq!(p.dev().await, 0, "{}", p.peek());
+    assert_eq!(history_schemas(&p).await, ["public"]);
+    forget(&p.url).await;
+}
+
+/// On Postgres, a development history made before the first migration made its schema stays where
+/// it was made once it holds a row, as a database developed before this holds it in `public`, and a
+/// second project started there leaves it as it is.
+#[tokio::test(flavor = "current_thread")]
+async fn a_second_project_leaves_a_development_history_in_public_alone() {
+    let Some(mut p) = P::new(Dialect::Postgres).await else { return };
+    p.linear();
+    let app = "create schema app;\ncreate table app.repos (id integer primary key, name text not null);";
+    p.schema(app);
+    p.file("20261201000000_app.sql", app);
+    assert_eq!(p.dev().await, 0, "{}", p.peek());
+    // As a development database made before history moved into the project's schema.
+    p.exec("alter table app.__reylo_migrations set schema public;").await;
+    p.exec("insert into app.repos values (1, 'kept');").await;
+    let mut other = P::sibling(&p);
+    other.output();
+    assert_eq!(other.run(async |o, log| reylo_migrate::init(o, &[], log).await).await, 1, "{}", other.peek());
+    assert_eq!(p.rows("select name from public.__reylo_migrations").await[0].text("name"), "20261201000000_app.sql");
+    assert_eq!(history_schemas(&p).await, ["public"]);
+    assert_eq!(p.dev().await, 0, "{}", p.peek());
+    assert_eq!(p.rows("select name from app.repos").await[0].text("name"), "kept");
+    forget(&p.url).await;
 }

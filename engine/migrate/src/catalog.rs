@@ -325,7 +325,11 @@ pub(crate) fn pg_tool_event_trigger(et: &str) -> String {
 /// Whether the schema `n` (a `pg_namespace` row) is no history table's own: one, `public` aside,
 /// that holds a history table or another tool's ([`pg_not_history`]) and nothing else of its own (Drizzle Kit's `drizzle`, Atlas's
 /// `atlas_schema_revisions`) is left out with it. What comes with another object (a table's row type,
-/// index or sequence) or an extension made is not the schema's own.
+/// index or sequence) or an extension made is not the schema's own. A schema that holds Reylo's own
+/// history stays the project's: a project keeps its history in the schema its migrations use, which
+/// may hold nothing else of its own yet, as one that only makes the schema and its grants.
+/// Another project's history there is that project's schema, left out of this one's reads where it
+/// owns only some.
 pub(crate) fn pg_not_history_schema(n: &str) -> String {
     format!(
         "not ({n}.nspname <> 'public' and exists (select 1 from pg_class hc where hc.relnamespace = {n}.oid and hc.relkind = 'r' and not {kept})
@@ -333,11 +337,13 @@ pub(crate) fn pg_not_history_schema(n: &str) -> String {
             and not exists (select 1 from pg_depend ho where ho.classid = hd.classid and ho.objid = hd.objid and ho.deptype in ('e', 'a', 'i'))
             and not (hd.classid = 'pg_class'::regclass and hd.objid in (select hc.oid from pg_class hc where not {kept}))
             and not (hd.classid = 'pg_proc'::regclass and hd.objid in (select tp.oid from pg_proc tp where {})))
-          and not exists (select 1 from pg_class hc where hc.relnamespace = {n}.oid and hc.relkind in ('r', 'p', 'v', 'm', 'f', 'S', 'c') and {kept}))",
+          and not exists (select 1 from pg_class hc where hc.relnamespace = {n}.oid and hc.relkind in ('r', 'p', 'v', 'm', 'f', 'S', 'c') and {kept})
+          and not exists (select 1 from pg_class hr where hr.relnamespace = {n}.oid and hr.relkind in ('r', 'p') and lower(hr.relname) = '{history}'))",
         pg_tool_function("tp"),
         // The tables the project's list names leave their schema the project's: it names a schema
         // to leave out under `schemas`.
-        kept = pg_not_history_of("hc", false)
+        kept = pg_not_history_of("hc", false),
+        history = HISTORY_TABLE
     )
 }
 
