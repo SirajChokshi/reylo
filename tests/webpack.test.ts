@@ -156,20 +156,17 @@ function productionBuild(root: string): Promise<void> {
 test("a production webpack build of migrate succeeds when the project has no migrations directory, and migrate still reports that", async () => {
   const root = mkdtempSync(join(tmpdir(), "reylo-webpack-no-migrations-"));
   try {
-    await productionBuild(root);
-    const ran = spawnSync(process.execPath, [join(root, "dist", "server.mjs")], { cwd: root, encoding: "utf8" });
-    assert.equal(ran.status, 0, ran.stderr);
-    assert.match(ran.stderr, new RegExp(`^reylo: no migrations directory in the project at ${root}: start the app in the project's directory, with its migrations beside it\\n$`));
+    const report = async () => {
+      await productionBuild(root);
+      const ran = spawnSync(process.execPath, [join(root, "dist", "server.mjs")], { cwd: root, encoding: "utf8" });
+      assert.equal(ran.status, 0, ran.stderr);
+      return ran.stderr;
+    };
+    assert.equal(await report(), `reylo: no migrations directory in the project at ${root}: start the app in the project's directory, with its migrations beside it\n`);
     mkdirSync(join(root, "reylo"));
-    await productionBuild(root);
-    const again = spawnSync(process.execPath, [join(root, "dist", "server.mjs")], { cwd: root, encoding: "utf8" });
-    assert.equal(again.status, 0, again.stderr);
-    assert.match(again.stderr, /no migrations directory in the project/);
+    assert.match(await report(), /no migrations directory in the project/);
     writeFileSync(join(root, "reylo", "migrations"), "");
-    await productionBuild(root);
-    const refused = spawnSync(process.execPath, [join(root, "dist", "server.mjs")], { cwd: root, encoding: "utf8" });
-    assert.equal(refused.status, 0, refused.stderr);
-    assert.match(refused.stderr, /^reylo: Reylo can't read the project's migrations: /);
+    assert.match(await report(), /^reylo: Reylo can't read the project's migrations: /);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
