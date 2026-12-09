@@ -233,6 +233,7 @@ test("SQL Server: a statement the server refuses is a diagnostic at its place, a
     assert.equal(error.table, "dbo.t");
     assert.match(error.constraint, /^PK__t__/);
     assert.match(error.message, /^Violation of PRIMARY KEY constraint 'PK__t__\w+'\. Cannot insert duplicate key in object 'dbo\.t'\. The duplicate key value is \(1\)\.$/);
+    assert.equal(JSON.parse(JSON.stringify(error)).message, error.message);
   } finally {
     await db.drop();
   }

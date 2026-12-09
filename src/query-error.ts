@@ -256,6 +256,8 @@ class DatabaseError extends Error {
   constructor(message: string, cause: unknown, fields: Record<string, unknown>) {
     super(message, { cause });
     Object.assign(this, fields);
+    // Error keeps `message` off the enumerable fields, so a copy of the error would drop the server's message.
+    Object.defineProperty(this, "message", { value: message, writable: true, enumerable: true, configurable: true });
   }
 }
 Object.defineProperty(DatabaseError.prototype, "name", { value: "QueryError", writable: true, configurable: true });
