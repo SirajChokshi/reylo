@@ -740,6 +740,8 @@ A parameter accepts the same values `.run()` returns for its type. You can pass 
 | `hstore` | an object whose values are strings or `null` |
 | A row value, a geometric type, a range | the object `.run()` returns for it |
 
+An integer parameter takes a whole number, and a `bigint` one takes a `bigint` or a string of digits too. `.run()` refuses any other value. It refuses a number past 2^53 - 1 as well, which JavaScript has already rounded.
+
 How dates and times go in:
 
 <Rules>

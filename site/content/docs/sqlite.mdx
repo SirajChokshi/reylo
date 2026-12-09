@@ -515,6 +515,8 @@ A parameter accepts the same values `.run()` returns for its type. You can pass 
 | `NUMERIC`, a `BOOLEAN` or `DATE` column's included | `number`, `string` or `boolean` |
 | A typed JSON parameter | what its schema admits |
 
+An integer parameter takes a whole number, and a `BIGINT` one takes a `bigint` too. `.run()` refuses any other value. It refuses a number past 2^53 - 1 as well, which JavaScript has already rounded.
+
 A `BLOB` parameter takes only a `Uint8Array`. It rejects base64 or hex text, which SQLite would store as `TEXT`. Decode the text into a `Uint8Array` first.
 
 SQLite stores `NaN` as `NULL`, so a parameter rejects `NaN`, inside JSON too.
