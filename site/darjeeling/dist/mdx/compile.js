@@ -7,6 +7,7 @@ import { createProcessor } from '@mdx-js/mdx';
 import { VFile } from 'vfile';
 import { visit } from 'unist-util-visit';
 import { CORE_SCHEMA, load } from 'js-yaml';
+import { remarkSource } from "../comments/remark-source.js";
 import { flattenNode, mdxValueExport } from "./remark-heading.js";
 const FRONTMATTER = /^---\r?\n(.+?)\r?\n---\r?\n?/s;
 /** A file's YAML frontmatter and the content after it. */
@@ -39,7 +40,7 @@ function remarkFrontmatterExport() {
     };
 }
 /** Compiles a collection's files, with one processor per collection and format, made on first use. */
-export function createCompiler({ root, development }) {
+export function createCompiler({ root, development, comments = true }) {
     const processors = new Map();
     const options = new Map();
     function processor(collection, format) {
@@ -53,7 +54,11 @@ export function createCompiler({ root, development }) {
                 outputFormat: 'program',
                 development,
                 ...mdx,
-                remarkPlugins: [...(mdx.remarkPlugins ?? []), remarkFrontmatterExport],
+                remarkPlugins: [
+                    ...(mdx.remarkPlugins ?? []),
+                    ...(development && comments ? [[remarkSource, root]] : []),
+                    remarkFrontmatterExport,
+                ],
                 format,
             }));
             processors.set(key, made);

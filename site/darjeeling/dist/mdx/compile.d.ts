@@ -37,9 +37,10 @@ export declare function frontmatter(input: string): {
     content: string;
 };
 /** Compiles a collection's files, with one processor per collection and format, made on first use. */
-export declare function createCompiler({ root, development }: {
+export declare function createCompiler({ root, development, comments }: {
     root: string;
     development: boolean;
+    comments?: boolean;
 }): (source: string, filePath: string, collection: CompileCollection, addDependency: (file: string) => void) => Promise<{
     code: string;
     map: import("vfile").Map | null | undefined;
