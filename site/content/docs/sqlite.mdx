@@ -176,7 +176,7 @@ from members
 
 ### Integers
 
-A column declared `BIGINT`, `INT8` or `UNSIGNED BIG INT` comes back as a JavaScript `bigint`, exact to 64 bits. A written integer past 2^53 comes back as a `bigint` too. Every other integer is a `number`, including `INTEGER` and `INT` columns, the rowid and `count(*)`:
+A column declared `BIGINT`, `INT8` or `UNSIGNED BIG INT` comes back as a JavaScript `bigint`, exact to 64 bits. A written integer a JavaScript number cannot hold exactly comes back as a `bigint`. That is an integer past ±(2^53 - 1). This includes `9007199254740992`, which is 2^53 and is not past 2^53. Every other integer is a `number`, including `INTEGER` and `INT` columns, the rowid and `count(*)`:
 
 ```ts twoslash tab="main.ts"
 import userOrders from "./lite_user_orders.sql";
@@ -221,7 +221,7 @@ A value computed from a `BIGINT`, such as `github_id + 1`, is a plain integer, t
 
 **Past what a `number` holds**
 
-An integer a column holds past 2^53 throws an error naming its column, rather than come back rounded. Declare the column `BIGINT`, or cast the value to text. A written integer past 2^53 comes back as a `bigint`. [Some drivers](#drivers) round even a `BIGINT`.
+An integer a column holds past 2^53 throws an error naming its column, rather than come back rounded. Declare the column `BIGINT`, or cast the value to text. A written integer a JavaScript number cannot hold exactly comes back as a `bigint`. That is an integer past ±(2^53 - 1). This includes `9007199254740992`, which is 2^53 and is not past 2^53. [Some drivers](#drivers) round even a `BIGINT`.
 
 <Pairs>
 
