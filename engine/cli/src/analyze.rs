@@ -223,7 +223,7 @@ pub(crate) struct Typed {
 impl Typed {
     /// The project of the package that holds the statement's file, or around `cwd` for a statement of no file.
     pub(crate) fn project_of(input: &Input, cwd: &Path) -> Result<Project, String> {
-        let dir = input.path.as_deref().and_then(Path::parent).map_or_else(|| cwd.to_path_buf(), Path::to_path_buf);
+        let dir = input.path.as_deref().and_then(Path::parent).unwrap_or(cwd);
         let env: HashMap<String, String> = std::env::vars_os().map(|(name, value)| (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned())).collect();
         Project::resolve_from(&dir, cwd, env)
     }
@@ -315,18 +315,17 @@ impl Target {
 pub(crate) struct Sessions(Vec<(Dialect, String, PathBuf, Session)>);
 
 impl Sessions {
-    /// The session for `typed`'s database, opened if this run has none yet; its place.
-    pub(crate) async fn open(&mut self, typed: &Typed) -> Result<usize, String> {
-        if let Some(at) = self.0.iter().position(|(dialect, url, base, _)| *dialect == typed.dialect && *url == typed.url && *base == typed.base) {
-            return Ok(at);
-        }
-        let session = typed.open().await?;
-        self.0.push((typed.dialect, typed.url.clone(), typed.base.clone(), session));
-        Ok(self.0.len() - 1)
-    }
-
-    pub(crate) fn get(&mut self, at: usize) -> &mut Session {
-        &mut self.0[at].3
+    /// The session for `typed`'s database, opened if this run has none yet.
+    pub(crate) async fn open(&mut self, typed: &Typed) -> Result<&mut Session, String> {
+        let same = |(dialect, url, base, _): &(Dialect, String, PathBuf, Session)| *dialect == typed.dialect && *url == typed.url && *base == typed.base;
+        let at = match self.0.iter().position(same) {
+            Some(at) => at,
+            None => {
+                self.0.push((typed.dialect, typed.url.clone(), typed.base.clone(), typed.open().await?));
+                self.0.len() - 1
+            }
+        };
+        Ok(&mut self.0[at].3)
     }
 
     /// Drops what each session remembers of the schema.
@@ -360,7 +359,7 @@ async fn analyze_all(target: &Target, format: Format, output: &Output) -> i32 {
     for (at, typed) in target.inputs.iter().enumerate() {
         let (dialect, project, input) = (typed.dialect, &typed.project, &typed.input);
         let session = match sessions.open(typed).await {
-            Ok(place) => sessions.get(place),
+            Ok(session) => session,
             Err(message) => return fail(&message),
         };
         let version = DialectVersion { name: dialect.name().to_string(), version: session.version().to_string() };

@@ -41,7 +41,9 @@ function projects(): { plain: string; codecs: string } {
  * package that holds it, and the statements live in this repository's package, not in `cwd`'s.
  */
 function binary(cwd: string, url: string, files: string[]): Promise<Map<string, string>> {
-  const copies = files.map((file, i) => `${i}-${file.split("/").at(-1)}`);
+  // A directory of its own for each call, since cases run side by side in the same project.
+  const dir = mkdtempSync(join(cwd, "case-"));
+  const copies = files.map((file, i) => join(dir, `${i}-${file.split("/").at(-1)}`).slice(cwd.length + 1));
   files.forEach((file, i) => writeFileSync(join(cwd, copies[i]!), readFileSync(file)));
   const original = new Map(copies.map((copy, i) => [copy, files[i]!]));
   return new Promise((resolve, reject) => {

@@ -69,8 +69,9 @@ pub fn run(args: &[String]) -> i32 {
         Ok(target) => target,
         Err(message) => return fail(&message),
     };
-    for dialect in dialects(&target) {
-        if let Some(why) = unplanned(dialect) {
+    let dialects = dialects(&target);
+    for dialect in &dialects {
+        if let Some(why) = unplanned(*dialect) {
             eprintln!("reylo lint: {why}");
         }
     }
@@ -78,7 +79,7 @@ pub fn run(args: &[String]) -> i32 {
     // ClickHouse's client waits on each request in the thread the watch runs on, where a handler
     // couldn't run until it returned, so Ctrl-C ends that watch at once, as usual; its session holds
     // nothing to remove.
-    if watch && dialects(&target).contains(&Dialect::Clickhouse) {
+    if watch && dialects.contains(&Dialect::Clickhouse) {
         return runtime.block_on(watch_all(target, &paths, url));
     }
     if watch {
@@ -131,8 +132,7 @@ async fn lint_all(target: &Target, sessions: &mut Sessions, out: &mut dyn FnMut(
         let (dialect, input) = (typed.dialect, &typed.input);
         let plans = unplanned(dialect).is_none();
         planned_all &= plans;
-        let place = sessions.open(typed).await?;
-        let session = sessions.get(place);
+        let session = sessions.open(typed).await?;
         let version = DialectVersion { name: dialect.name().to_string(), version: session.version().to_string() };
         let (descriptor, analysis) = check(session, &input.sql, &version, dialect, &typed.project).await.map_err(|failure| failed(input, &failure))?;
         // A statement the database refuses has no plan to read.
@@ -282,7 +282,8 @@ async fn watch_all(mut target: Target, paths: &[String], url: Option<String>) ->
             }
         }
         // Each statement with its project's settings, read again with the files. Where a project
-        // can't be read, the files of each that resolves are watched, so that writing one is seen.
+        // can't be read, the files it read before stay watched, and so are those of each project
+        // that resolves, so that writing one is seen.
         let resolved: Vec<PathBuf> = inputs.iter().filter_map(|input| crate::analyze::Typed::project_of(input, &cwd).ok()).flat_map(|project| project_files(&project)).collect();
         match Target::of(inputs, url.clone(), cwd.clone()) {
             Ok(read) => {
@@ -291,12 +292,11 @@ async fn watch_all(mut target: Target, paths: &[String], url: Option<String>) ->
                 unreadable = None;
             }
             Err(message) => {
-                tracked = resolved.into_iter().fold(Vec::new(), |mut files, file| {
-                    if !files.contains(&file) {
-                        files.push(file);
+                for file in resolved {
+                    if !tracked.contains(&file) {
+                        tracked.push(file);
                     }
-                    files
-                });
+                }
                 target.inputs = Vec::new();
                 unreadable = Some(message);
             }
