@@ -508,15 +508,34 @@ function place(text: string, bytes: number): string {
   return `${before.split("\n").length}:${before.length - before.lastIndexOf("\n")}`;
 }
 
-/** Writes `text` to `path`, which messages call `name`, unless it already reads so; refuses to write over a file the generator did not write. */
+/**
+ * Writes `text` to `path`, which messages call `name`, and beside it the JavaScript an import of the
+ * generated file names: `./queries.js` for `queries.ts`, `./queries.mjs` for `queries.mts`. TypeScript
+ * resolves that specifier to the TypeScript file, so the import type-checks with no compiler option,
+ * and Node loads the JavaScript, which re-exports the TypeScript module. `tsc` emits the same
+ * specifier and the JavaScript it writes for the TypeScript file, so the emitted program loads too.
+ * A file that already reads so is left alone; refuses to write over a file the generator did not write.
+ */
 function write(path: string, text: string, name: string): Generated {
-  let old: string | undefined;
-  try {
-    old = readFileSync(path, "utf8");
-  } catch {}
-  if (old === text) return { ok: true, path, changed: false };
+  const ext = extname(path);
+  const jsExt = ext === ".mts" ? ".mjs" : ".js";
+  const runtime = path.slice(0, -ext.length) + jsExt;
+  const runtimeName = name.slice(0, -ext.length) + jsExt;
+  const js = `${MARK} beside ${basename(path)}: edit the queries and run it again, never this file.\nexport * from ${JSON.stringify(`./${basename(path)}`)};\n`;
+  const read = (file: string) => {
+    try {
+      return readFileSync(file, "utf8");
+    } catch {
+      return undefined;
+    }
+  };
+  const old = read(path);
+  const oldJs = read(runtime);
+  if (old === text && oldJs === js) return { ok: true, path, changed: false };
   if (old !== undefined && !old.startsWith(MARK)) return { ok: false, errors: [`${name} exists and reylo generate did not write it: move it, or name another file with --out`] };
+  if (oldJs !== undefined && !oldJs.startsWith(MARK)) return { ok: false, errors: [`${runtimeName} exists and reylo generate did not write it: move it, or name another file with --out`] };
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, text);
+  if (old !== text) writeFileSync(path, text);
+  if (oldJs !== js) writeFileSync(runtime, js);
   return { ok: true, path, changed: true };
 }

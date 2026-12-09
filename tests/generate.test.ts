@@ -38,10 +38,16 @@ function project(files: Record<string, string>, options: { sqlite?: string; env?
 }
 
 /** `tsc` over the project's `.ts` files with no content mapper, as TypeScript 5 and 6 read the module: what it prints. */
-function typecheck(root: string): string {
-  writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "esnext", module: "nodenext", strict: true, noEmit: true, skipLibCheck: true, allowImportingTsExtensions: true, erasableSyntaxOnly: true, verbatimModuleSyntax: true, noUnusedLocals: true, typeRoots: [join(ROOT, "node_modules", "@types")], types: ["node"] }, include: ["**/*.ts"], exclude: ["node_modules"] }));
+function typecheck(root: string, options: Record<string, unknown> = {}): string {
+  writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "esnext", module: "nodenext", strict: true, noEmit: true, skipLibCheck: true, allowImportingTsExtensions: true, erasableSyntaxOnly: true, verbatimModuleSyntax: true, noUnusedLocals: true, typeRoots: [join(ROOT, "node_modules", "@types")], types: ["node"], ...options }, include: ["**/*.ts", "**/*.mts"], exclude: ["node_modules"] }));
   const r = spawnSync(process.execPath, [TSC, "-p", "tsconfig.json", "--pretty", "false"], { cwd: root, encoding: "utf8" });
   return (r.stdout + r.stderr).trim();
+}
+
+/** The type check's errors in the project's own files, under `options`, with no `allowImportingTsExtensions`. Errors inside the checkout's `reylo`, whose sources import `.ts` paths an installed package's JavaScript does not, are left out. */
+function typecheckProject(root: string, options: Record<string, unknown>): string {
+  const printed = typecheck(root, { allowImportingTsExtensions: false, ...options });
+  return printed.split("\n").filter((line) => line !== "" && !line.startsWith("..")).join("\n");
 }
 
 function reylo(cwd: string, args: string[]) {
@@ -140,6 +146,51 @@ test("reylo generate typescript writes one module that type-checks with no conte
   assert.deepEqual(reylo(root, ["generate", "typescript", "src/**/*.sql", "--out", "src/queries.ts"]), { status: 0, out: "» No change to src/queries.ts\n", err: "" });
 });
 
+test("the .js import of a generated file type-checks with no compiler option, runs, and runs after tsc emits it", () => {
+  const root = project(
+    {
+      "src/queries/users/get_user.sql": "select id, name, bio from users where id = :id\n",
+      "src/main.ts": [
+        `import { DatabaseSync } from "node:sqlite";`,
+        `import { getUser } from "./queries.js";`,
+        `const db = new DatabaseSync("app.db");`,
+        `const user: getUser.Row | null = getUser.runSync(db, { id: 2 });`,
+        `console.log(JSON.stringify(user));`,
+        ``,
+      ].join("\n"),
+    },
+    { sqlite: SQLITE },
+  );
+  const r = reylo(root, ["generate", "typescript", "src/**/*.sql", "--out", "src/queries.ts"]);
+  assert.equal(r.status, 0, r.err);
+  assert.match(readFileSync(join(root, "src", "queries.js"), "utf8"), /^\/\/ Written by `reylo generate typescript` beside queries\.ts: edit the queries and run it again, never this file\.\nexport \* from "\.\/queries\.ts";\n$/);
+  assert.equal(typecheckProject(root, { module: "nodenext" }), "");
+  assert.equal(typecheckProject(root, { module: "esnext", moduleResolution: "bundler" }), "");
+  const run = spawnSync(process.execPath, [join(root, "src", "main.ts")], { cwd: root, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), { id: 2, name: "grace", bio: "admiral" });
+  assert.equal(typecheckProject(root, { module: "nodenext", noEmit: false, outDir: "build", rootDir: "." }), "");
+  assert.match(readFileSync(join(root, "build", "src", "main.js"), "utf8"), /from "\.\/queries\.js"/);
+  const emitted = spawnSync(process.execPath, [join(root, "build", "src", "main.js")], { cwd: root, encoding: "utf8" });
+  assert.equal(emitted.status, 0, emitted.stderr);
+  assert.deepEqual(JSON.parse(emitted.stdout), { id: 2, name: "grace", bio: "admiral" });
+  // A second run writes nothing.
+  assert.deepEqual(reylo(root, ["generate", "typescript", "src/**/*.sql", "--out", "src/queries.ts"]), { status: 0, out: "» No change to src/queries.ts\n", err: "" });
+
+  const mts = reylo(root, ["generate", "typescript", "src/**/*.sql", "--out", "src/queries.mts"]);
+  assert.equal(mts.status, 0, mts.err);
+  writeFileSync(join(root, "src", "main.mts"), readFileSync(join(root, "src", "main.ts"), "utf8").replace("./queries.js", "./queries.mjs"));
+  assert.match(readFileSync(join(root, "src", "queries.mjs"), "utf8"), /export \* from "\.\/queries\.mts";\n$/);
+  assert.equal(typecheckProject(root, { module: "nodenext" }), "");
+  const runMts = spawnSync(process.execPath, [join(root, "src", "main.mts")], { cwd: root, encoding: "utf8" });
+  assert.equal(runMts.status, 0, runMts.stderr);
+  assert.deepEqual(JSON.parse(runMts.stdout), { id: 2, name: "grace", bio: "admiral" });
+  assert.equal(typecheckProject(root, { module: "nodenext", noEmit: false, outDir: "built", rootDir: "." }), "");
+  const emittedMts = spawnSync(process.execPath, [join(root, "built", "src", "main.mjs")], { cwd: root, encoding: "utf8" });
+  assert.equal(emittedMts.status, 0, emittedMts.stderr);
+  assert.deepEqual(JSON.parse(emittedMts.stdout), { id: 2, name: "grace", bio: "admiral" });
+});
+
 test("reylo generate typescript writes the drivers the package it is written into declares, or js.drivers names", () => {
   const sql = { "src/delete_session.sql": "delete from sessions where id = :id\n" };
   const schema = "create table sessions (id text primary key not null, expires_at integer not null)";
@@ -179,6 +230,9 @@ test("reylo generate typescript writes nothing where a name is taken twice or re
   assert.deepEqual(await generate(["broken"], join(root, "out.ts"), root), { ok: false, errors: ["broken/list.sql:1:8: no such column: nme"] });
   assert.equal(existsSync(join(root, "out.ts")), false);
   assert.deepEqual(await generate(["q/users"], join(root, "mine.ts"), root), { ok: false, errors: ["mine.ts exists and reylo generate did not write it: move it, or name another file with --out"] });
+  writeFileSync(join(root, "theirs.js"), "export {};\n");
+  assert.deepEqual(await generate(["q/users"], join(root, "theirs.ts"), root), { ok: false, errors: ["theirs.js exists and reylo generate did not write it: move it, or name another file with --out"] });
+  assert.equal(existsSync(join(root, "theirs.ts")), false);
   await closeSessions();
   const usage = reylo(root, ["generate", "typescript", "q/users"]);
   assert.deepEqual(usage, { status: 2, out: "", err: "reylo generate: name the file to write with --out, as --out src/queries.ts (reylo generate typescript --help)\n" });
