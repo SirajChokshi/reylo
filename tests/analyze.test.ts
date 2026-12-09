@@ -18,7 +18,9 @@ import { mysqlStandIn } from "./mysql-stand-in.ts";
 import { refusedLogin, Unreachable } from "../src/connection.ts";
 import { defineQuery } from "../src/index.ts";
 import { nativeBinary } from "../src/native.ts";
-import { DRIVERS, PG, clickhouseAccount, clickhouseDatabase, clickhouseLive, mysqlAccount, mysqlDatabase, mysqlLive, postgresDatabase } from "./helpers.ts";
+import { build } from "esbuild";
+import reyloEsbuild from "../src/esbuild.ts";
+import { DRIVERS, PG, ROOT, clickhouseAccount, clickhouseDatabase, clickhouseLive, mysqlAccount, mysqlDatabase, mysqlLive, postgresDatabase } from "./helpers.ts";
 
 // A throwaway Postgres server for the tests that need one, never a database anyone uses: each such
 // test makes a database of its own there and drops it after. The driver is the labs', never the
@@ -809,6 +811,49 @@ test("a build fails on a statement the database refuses, at its line and column 
     await assert.rejects(sqlModule(file, sql), /bad\.sql:2:3: no such column: nmae$/);
   } finally {
     for (const session of Session.opened()) await session.close();
+  }
+});
+
+/** The esbuild plugin's bundle of the entry `entry.ts`, which imports `entry.sql`, in the project at `root`. */
+const bundle = (root: string, entry: string) => build({ absWorkingDir: root, entryPoints: [`${entry}.ts`], bundle: true, platform: "node", format: "esm", plugins: [reyloEsbuild()], outfile: join(root, "dist", `${entry}.mjs`), external: ["reylo/module"], logLevel: "silent" });
+
+test("a build fails on a statement a typed .sql file cannot hold, which the type check refuses as reylo10", async () => {
+  const { root, env } = project();
+  writeFileSync(join(root, ".env"), `DATABASE_URL=${env.DATABASE_URL}\n`);
+  const several = "select id from users;\nselect name from users;\n";
+  try {
+    writeFileSync(join(root, "two.sql"), several);
+    await assert.rejects(sqlModule(join(root, "two.sql"), several), /two\.sql:1:1: A typed \.sql file holds one statement and this one holds several/);
+    // The same refusal through esbuild, which builds without a type check of its own.
+    mkdirSync(join(root, "node_modules"));
+    symlinkSync(ROOT, join(root, "node_modules", "reylo"));
+    writeFileSync(join(root, "package.json"), `{ "type": "module" }`);
+    writeFileSync(join(root, "two.ts"), `import two from "./two.sql";\nexport default two;\n`);
+    writeFileSync(join(root, "one.sql"), SELECT);
+    writeFileSync(join(root, "one.ts"), `import one from "./one.sql";\nexport default one;\n`);
+    await bundle(root, "one");
+    await assert.rejects(bundle(root, "two"), (e: { errors: { text: string }[] }) => e.errors.some((error) => /two\.sql:1:1: A typed \.sql file holds one statement and this one holds several/.test(error.text)));
+  } finally {
+    for (const session of Session.opened()) await session.close();
+  }
+});
+
+test("Postgres: a build fails on COPY ... TO STDOUT, which the type check refuses, and the esbuild plugin fails with it", { skip: live }, async () => {
+  const own = await postgresDatabase("reylo_cannot_hold", "create table users (id int primary key, name text not null)");
+  const root = mkdtempSync(join(tmpdir(), "reylo-cannot-hold-"));
+  writeFileSync(join(root, "package.json"), `{ "type": "module" }`);
+  writeFileSync(join(root, ".env"), `DATABASE_URL=${own.url}\n`);
+  mkdirSync(join(root, "node_modules"));
+  symlinkSync(ROOT, join(root, "node_modules", "reylo"));
+  const copy = "copy users (name) to stdout\n";
+  try {
+    writeFileSync(join(root, "copy.sql"), copy);
+    await assert.rejects(sqlModule(join(root, "copy.sql"), copy), /copy\.sql:1:1: COPY \.\.\. FROM STDIN and COPY \.\.\. TO STDOUT/);
+    writeFileSync(join(root, "copy.ts"), `import copy from "./copy.sql";\nexport default copy;\n`);
+    await assert.rejects(bundle(root, "copy"), (e: { errors: { text: string }[] }) => e.errors.some((error) => /copy\.sql:1:1: COPY \.\.\. FROM STDIN and COPY \.\.\. TO STDOUT/.test(error.text)));
+  } finally {
+    for (const session of Session.opened()) await session.close();
+    await own.drop();
   }
 });
 

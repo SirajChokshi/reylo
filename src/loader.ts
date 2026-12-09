@@ -90,6 +90,10 @@ export async function moduleInputOf(path: string, sql: string, app: string | nul
   // no columns and any number of rows.
   const refused = analysis.diagnostics.find((d) => d.code === DIAGNOSTIC.refused);
   if (refused) throw new Error(`${path}:${place(sql, refused.start)}: ${refused.message}`);
+  // So does a statement a typed `.sql` file cannot hold, which the type check refuses as `reylo10`:
+  // several statements in one file, a `COPY` through the connection, and each dialect's own.
+  const cannotHold = analysis.diagnostics.find((d) => d.code === DIAGNOSTIC.cannotHold);
+  if (cannotHold) throw new Error(`${path}:${place(sql, cannotHold.start)}: ${cannotHold.message}`);
   const dialect = session.project.dialect;
   // Each placeholder's place in the compiled statement, where a driver takes the statement in
   // pieces or with its values written in, or where the run time writes a number a driver would bind

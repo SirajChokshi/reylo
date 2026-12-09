@@ -32,6 +32,8 @@ export const DIAGNOSTIC = {
   refused: 6,
   /** The content mapper has no project for the file (src/mapper-server.ts). */
   noProject: 9,
+  /** A statement a typed `.sql` file cannot hold, which the type check refuses and a build does not emit: several statements in one file, a `COPY` through the connection, and each dialect's own (each database's engine). */
+  cannotHold: 10,
   /** The project cannot be used as it is set up: its file does not read, there is no engine to run, or a library `js.codecs` names is not installed (src/project.ts). */
   project: 11,
   /** A parameter nothing in the statement types, where the project file leaves `allow_untyped_params` off (src/module-types.ts). */
