@@ -233,6 +233,21 @@ await esbuild.build({
 });
 ```
 
+A CommonJS driver such as `pg` or `pg-promise` calls `require`. An ES module bundle has no `require`, so the build succeeds and the driver throws when it loads. A `pg` bundle throws the first of these, and `pg-promise` the second:
+
+```text
+Dynamic require of "events" is not supported
+Dynamic require of "util" is not supported
+```
+
+Define `require` with this banner:
+
+```js title="build.mjs"
+banner: {
+  js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);',
+},
+```
+
 See the complete working project in [`examples/esbuild`](https://github.com/reylosql/reylo/tree/main/examples/esbuild).
 
 </Tab>
