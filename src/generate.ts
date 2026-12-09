@@ -95,7 +95,8 @@ export type Generated = { ok: true; path: string; changed: boolean } | { ok: fal
 export async function generate(inputs: string[], out: string, base: string): Promise<Generated> {
   const gathered = gather(inputs, base);
   if (!Array.isArray(gathered)) return { ok: false, errors: gathered.errors };
-  const found = gathered.filter((file) => namedOutright(file, inputs, base) || isQueryFile(file));
+  const found: string[] = [];
+  for (const file of gathered) if (namedOutright(file, inputs, base) || (await isQueryFile(file))) found.push(file);
   if (!found.length) return { ok: false, errors: [`no query .sql file under ${inputs.join(", ")}`] };
   const errors: string[] = [];
 
@@ -220,10 +221,10 @@ function namedOutright(file: string, inputs: string[], base: string): boolean {
 /**
  * Whether a `.sql` file found under a directory or by a glob is a query, rather than a migration,
  * a schema file, or a setup script. Migrations live under a directory named `migrations`. The
- * schema file is `schema.sql`. A `setup.sql` is a query only when it holds one statement that
- * a query file holds: a select, or a write.
+ * schema file is `schema.sql`. A `setup.sql` is a query only when the analysis the generator
+ * already reads says it is one statement and not a command.
  */
-function isQueryFile(file: string): boolean {
+async function isQueryFile(file: string): Promise<boolean> {
   const parts = file.split(sep);
   if (parts.slice(0, -1).some((part) => part.toLowerCase() === "migrations")) return false;
   const name = basename(file).toLowerCase();
@@ -235,69 +236,15 @@ function isQueryFile(file: string): boolean {
   } catch {
     return true;
   }
-  return setupIsQuery(sql);
-}
-
-const QUERY_START = new Set(["select", "with", "insert", "update", "delete", "values", "table", "merge", "replace"]);
-
-/** Whether `sql` is one statement a query file holds. */
-function setupIsQuery(sql: string): boolean {
-  const word = firstWord(sql);
-  return statementCount(sql) === 1 && word !== undefined && QUERY_START.has(word);
-}
-
-/** How many statements `sql` holds, split on semicolons outside strings, quoted names and comments. */
-function statementCount(sql: string): number {
-  let count = 0;
-  let start = 0;
-  const push = (end: number) => {
-    if (firstWord(sql.slice(start, end)) !== undefined) count++;
-    start = end + 1;
-  };
-  for (let i = 0; i < sql.length; i++) {
-    const c = sql[i]!;
-    const next = sql[i + 1];
-    if ((c === "-" && next === "-") || c === "#") {
-      const end = sql.indexOf("\n", i);
-      if (end < 0) break;
-      i = end;
-    } else if (c === "/" && next === "*") {
-      const end = sql.indexOf("*/", i + 2);
-      i = end < 0 ? sql.length : end + 1;
-    } else if (c === "'" || c === '"' || c === "`") {
-      i++;
-      while (i < sql.length && sql[i] !== c) i += sql[i] === "\\" ? 2 : 1;
-      if (sql[i] === c && sql[i + 1] === c) i++;
-    } else if (c === "$") {
-      const tag = /^\$[A-Za-z0-9_]*\$/.exec(sql.slice(i))?.[0];
-      if (tag) {
-        const end = sql.indexOf(tag, i + tag.length);
-        i = end < 0 ? sql.length : end + tag.length - 1;
-      }
-    } else if (c === ";") push(i);
+  try {
+    const outcome = await (await Session.for(dirname(file))).analyze(sql);
+    if (!outcome.ok) return true;
+    const { analysis } = outcome;
+    if (analysis.diagnostics.some((d) => d.message.includes("holds several") || d.message.includes("leave it out of the type check"))) return false;
+    return analysis.kind !== "other" || analysis.diagnostics.length > 0;
+  } catch {
+    return true;
   }
-  push(sql.length);
-  return count;
-}
-
-/** The first word of `sql` past whitespace and comments, lowercased, or undefined when there is none. */
-function firstWord(sql: string): string | undefined {
-  let i = 0;
-  while (i < sql.length) {
-    const c = sql[i]!;
-    const next = sql[i + 1];
-    if (/\s/.test(c)) i++;
-    else if ((c === "-" && next === "-") || c === "#") {
-      const end = sql.indexOf("\n", i);
-      if (end < 0) return undefined;
-      i = end + 1;
-    } else if (c === "/" && next === "*") {
-      const end = sql.indexOf("*/", i + 2);
-      if (end < 0) return undefined;
-      i = end + 2;
-    } else return /^[A-Za-z]+/.exec(sql.slice(i))?.[0]?.toLowerCase();
-  }
-  return undefined;
 }
 
 /** The `.sql` files a path names, and those a directory's search left out because git ignores them, which a message saying none was found names. */
