@@ -59,10 +59,23 @@ Reylo reads the connection from this URL alone, never from `PGHOST`, `PGPASSWORD
 direct_url: postgres:///?host=${PGHOST}&user=${PGUSER}&password=${PGPASSWORD}&dbname=${PGDATABASE}
 ```
 
-A variable goes into the URL as written, so keep a value that holds `&`, `#` or `%` percent-encoded in a variable of its own:
+A variable goes into the URL as written. Percent-encode a URL password, and keep it in a variable of its own.
+
+Encode these characters in the password:
+
+- `%`, as `%25`
+- `@`, as `%40`
+- `/`, as `%2F`
+- `:`, as `%3A`
+- `?`, as `%3F`
+- `#`, as `%23`
+- `&`, as `%26`
+- a space, as `%20`
+
+Encode every other character the same way. A letter or a digit may stay as it is. So may a hyphen, a period, an underscore, or a tilde.
 
 ```yaml title=".reylo.yaml"
-# DB_PASSWORD holds p%26ss, for the password p&ss
+# DB_PASSWORD holds p%40ss%2Fw%3A%3Frd%20x, for the password p@ss/w:?rd x
 direct_url: postgres://app:${DB_PASSWORD}@db:5432/app
 ```
 
