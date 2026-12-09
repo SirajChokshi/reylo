@@ -53,6 +53,20 @@ test("migrate runs each migration once, in order, and records it as reylo migrat
   ]);
 });
 
+test("a comment-only line the lock ignores doesn't change what a new database runs, and its text is recorded as written", () => {
+  // The test's storage refuses a statement of only a comment, as a Durable Object's does.
+  const s = storage();
+  const users = { name: USERS.name, sql: `-- the users\ncreate table users ( -- one per person\n  id integer primary key,\n  name text not null\n);\n/* made by hand */\ninsert into users (name) values ('-- not a comment');\n-- edited after locking\n` };
+  assert.deepEqual(runMigrations(s, [users]), [users.name]);
+  assert.deepEqual(columns(s), ["id", "name"]);
+  assert.equal((s.db.prepare("select name from users").get() as { name: string }).name, "-- not a comment");
+  assert.equal((s.db.prepare("select sql from __reylo_migrations").get() as { sql: string }).sql, users.sql);
+  // A migration of nothing but comments runs nothing and is recorded.
+  const comments = { name: "20261106120000_comments.sql", sql: "-- nothing yet\n" };
+  assert.deepEqual(runMigrations(s, [users, comments]), [comments.name]);
+  assert.deepEqual(runMigrations(s, [users, comments]), []);
+});
+
 test("a migration that fails rolls back with its row, names itself, and leaves the ones before it run", () => {
   const s = storage();
   const broken = { name: "20261107120000_broken.sql", sql: "alter table users add column age int; alter table nowhere add column x int;" };

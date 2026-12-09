@@ -13,7 +13,7 @@ import { buildTime, type MigrateOptions } from "./build-time.ts";
 import { embedded, files as embeddedFiles } from "./embedded-migrations.ts";
 import { isServerClient, take } from "./migrate-client.ts";
 import { deployModule, runOnHost, type DeployFiles } from "./migrate-host.ts";
-import { sameMigration } from "./migration-text.ts";
+import { canonical, normalized, sameMigration } from "./migration-text.ts";
 import { warnAhead } from "./migrate-warning.ts";
 
 /** A Durable Object's storage, `ctx.storage`, as far as `migrate` uses it. */
@@ -100,7 +100,11 @@ function* steps(list: readonly Migration[], words: Words): Generator<Step, strin
       continue;
     }
     try {
-      yield { exec: m.sql };
+      // The statements as the lock reads them: a comment or spacing it ignores is no part of what
+      // runs, and a line of only a comment, which a Durable Object's storage refuses as no statement,
+      // doesn't stop a new database.
+      const statements = canonical(normalized(m.sql));
+      if (statements !== "") yield { exec: statements };
       // As reylo migrate checks a SQLite migration's foreign keys before it commits (`run` in
       // engine/migrate/src/commands.rs): a deferred one it broke fails here, rolling back the
       // migration alone, rather than at the object's commit, which resets the object.
