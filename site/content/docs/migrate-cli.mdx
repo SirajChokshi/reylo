@@ -211,6 +211,8 @@ Writes `reylo.lock`, listing what ran, in order.
 </Step>
 </Steps>
 
+It refuses a `schema.sql` that fails to run, and exits 1.
+
 It refuses a change made outside `schema.sql` and your migrations:
 
 ```terminal
@@ -244,7 +246,7 @@ On MySQL, a table's change runs in strict mode, whatever the server's `sql_mode`
 
 On Postgres, `deploy` runs `analyze <table> (<columns>)` after any migration that changes a column's type. Type changes drop that column's planner statistics, and `analyze` refreshes them without blocking reads or writes.
 
-It needs no shadow database. It refuses to run:
+It needs no shadow database, unless the lock holds no checksum of this `schema.sql`. Then it runs `schema.sql` on one, and refuses it if it fails. It refuses to run:
 
 - **On an edited schema file.** A `schema.sql` that doesn't match the lock's checksum.
 - **On a database changed by hand.** Each deploy stores a fingerprint of the schema it leaves. A database that no longer matches it is refused, even for a hand-added index. On Postgres, only [the schemas your migrations own](/docs/migrate/usage#sharing-a-database) count.
@@ -407,7 +409,7 @@ Two things the fingerprint leaves out:
 
 ### `status`
 
-Lists what your database ran and what's pending, and checks the files. It changes nothing and needs no shadow database:
+Lists what your database ran and what's pending, and checks the files. It changes nothing. It runs `schema.sql` on a shadow database, and refuses one that fails:
 
 ```terminal
 $ reylo migrate status --url $PROD_URL
