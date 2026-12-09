@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -61,6 +62,32 @@ test("withReylo takes a config of Next's own keys written in place, beside the o
   assert.equal(config.reactStrictMode, true);
   assert.equal(config.turbopack.root, "/app");
   assert.equal(config.compiler.removeConsole, true);
+});
+
+test("withReylo lets Next's tsc --showConfig read a tsconfig with content mappers, which webpack runs without --runExternalCode", () => {
+  // A stand-in for tsc, at the path Next runs the project's from, which records its arguments.
+  const root = mkdtempSync(join(tmpdir(), "reylo-next-"));
+  const tsc = join(root, "node_modules", "typescript", "bin", "tsc.js");
+  mkdirSync(join(root, "node_modules", "typescript", "bin"), { recursive: true });
+  writeFileSync(tsc, `require("node:fs").writeFileSync(${JSON.stringify(join(root, "args.json"))}, JSON.stringify(process.argv.slice(2)));\n`);
+  // Next starts tsc with spawn, through the CommonJS module, as this does.
+  const script = `import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
+const processes = createRequire(${JSON.stringify(join(root, "package.json"))})("node:child_process");
+const run = (args) => new Promise((done) => processes.spawn(process.execPath, [${JSON.stringify(tsc)}, ...args], { stdio: "ignore" }).on("close", () => done(JSON.parse(readFileSync(${JSON.stringify(join(root, "args.json"))}, "utf8")))));
+const before = await run(["--showConfig", "--project", "tsconfig.json", "--pretty", "false"]);
+const { withReylo } = await import(${JSON.stringify(join(REPO, "src", "next.ts"))});
+withReylo({});
+withReylo({});
+console.log(JSON.stringify({ before, after: await run(["--showConfig", "--project", "tsconfig.json", "--pretty", "false"]), other: await run(["--noEmit"]) }));`;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), {
+    before: ["--showConfig", "--project", "tsconfig.json", "--pretty", "false"],
+    after: ["--showConfig", "--project", "tsconfig.json", "--pretty", "false", "--runExternalCode"],
+    other: ["--noEmit"],
+  });
+  rmSync(root, { recursive: true, force: true });
 });
 
 test("withReylo turns Next's type check off for its own, and leaves both off where the project turned Next's off", () => {
