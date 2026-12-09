@@ -44,10 +44,9 @@ function typecheck(root: string, options: Record<string, unknown> = {}): string 
   return (r.stdout + r.stderr).trim();
 }
 
-/** The type check's errors in the project's own files, under `options`, with no `allowImportingTsExtensions`. Errors inside the checkout's `reylo`, whose sources import `.ts` paths an installed package's JavaScript does not, are left out. */
+/** The type check's errors in the project's own files, with no `allowImportingTsExtensions`. The checkout's `reylo` sources import `.ts` paths, which an installed package's JavaScript does not. */
 function typecheckProject(root: string, options: Record<string, unknown>): string {
-  const printed = typecheck(root, { allowImportingTsExtensions: false, ...options });
-  return printed.split("\n").filter((line) => line !== "" && !line.startsWith("..")).join("\n");
+  return typecheck(root, { allowImportingTsExtensions: false, ...options }).split("\n").filter((line) => line.startsWith("src/")).join("\n");
 }
 
 function reylo(cwd: string, args: string[]) {

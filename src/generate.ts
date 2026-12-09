@@ -509,18 +509,14 @@ function place(text: string, bytes: number): string {
 }
 
 /**
- * Writes `text` to `path`, which messages call `name`, and beside it the JavaScript an import of the
- * generated file names: `./queries.js` for `queries.ts`, `./queries.mjs` for `queries.mts`. TypeScript
- * resolves that specifier to the TypeScript file, so the import type-checks with no compiler option,
- * and Node loads the JavaScript, which re-exports the TypeScript module. `tsc` emits the same
- * specifier and the JavaScript it writes for the TypeScript file, so the emitted program loads too.
- * A file that already reads so is left alone; refuses to write over a file the generator did not write.
+ * Writes `text` to `path`, which messages call `name`, and beside it the JavaScript an import names:
+ * `./queries.js` for `queries.ts`, `./queries.mjs` for `queries.mts`. TypeScript resolves that
+ * specifier to the TypeScript file, and Node loads the JavaScript, which re-exports it. A file that
+ * already reads so is left alone; refuses to write over a file the generator did not write.
  */
 function write(path: string, text: string, name: string): Generated {
-  const ext = extname(path);
-  const jsExt = ext === ".mts" ? ".mjs" : ".js";
-  const runtime = path.slice(0, -ext.length) + jsExt;
-  const runtimeName = name.slice(0, -ext.length) + jsExt;
+  const runtime = path.replace(/\.mts$/, ".mjs").replace(/\.ts$/, ".js");
+  const runtimeName = name.replace(/\.mts$/, ".mjs").replace(/\.ts$/, ".js");
   const js = `${MARK} beside ${basename(path)}: edit the queries and run it again, never this file.\nexport * from ${JSON.stringify(`./${basename(path)}`)};\n`;
   const read = (file: string) => {
     try {
