@@ -35,10 +35,17 @@ function projects(): { plain: string; codecs: string } {
   return { plain, codecs };
 }
 
-/** What `reylo analyze --format typescript` prints for each file, run in `cwd` on `url`, by the file's path. */
+/**
+ * What `reylo analyze --format typescript` prints for each file, run in `cwd` on `url`, by the file's
+ * path. Each statement is copied into `cwd` first, since a file is read with the project of the
+ * package that holds it, and the statements live in this repository's package, not in `cwd`'s.
+ */
 function binary(cwd: string, url: string, files: string[]): Promise<Map<string, string>> {
+  const copies = files.map((file, i) => `${i}-${file.split("/").at(-1)}`);
+  files.forEach((file, i) => writeFileSync(join(cwd, copies[i]!), readFileSync(file)));
+  const original = new Map(copies.map((copy, i) => [copy, files[i]!]));
   return new Promise((resolve, reject) => {
-    const child = spawn(nativeBinary(), ["analyze", "--format", "typescript", "--url", url, ...files], { cwd, env: { ...process.env, DATABASE_URL: "", REYLO_CONFIG: "" }, stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn(nativeBinary(), ["analyze", "--format", "typescript", "--url", url, ...copies], { cwd, env: { ...process.env, DATABASE_URL: "", REYLO_CONFIG: "" }, stdio: ["ignore", "pipe", "ignore"] });
     let out = "";
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => (out += chunk));
     child.on("error", reject);
@@ -51,7 +58,7 @@ function binary(cwd: string, url: string, files: string[]): Promise<Map<string, 
       // Several each open with `// <file>`, which no line of a type does, a blank line after the one before.
       for (const block of out.split(/^\/\/ /m).filter(Boolean)) {
         const newline = block.indexOf("\n");
-        printed.set(block.slice(0, newline), block.slice(newline + 1).replace(/\n\n$/, "\n"));
+        printed.set(original.get(block.slice(0, newline))!, block.slice(newline + 1).replace(/\n\n$/, "\n"));
       }
       resolve(printed);
     });
