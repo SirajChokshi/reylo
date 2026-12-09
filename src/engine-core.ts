@@ -32,6 +32,8 @@ export const DIAGNOSTIC = {
   refused: 6,
   /** The content mapper has no project for the file (src/mapper-server.ts). */
   noProject: 9,
+  /** A typed file holds one statement, and this one holds several or none (engine/core/src/lex.rs). */
+  notOneStatement: 10,
   /** The project cannot be used as it is set up: its file does not read, there is no engine to run, or a library `js.codecs` names is not installed (src/project.ts). */
   project: 11,
   /** A parameter nothing in the statement types, where the project file leaves `allow_untyped_params` off (src/module-types.ts). */

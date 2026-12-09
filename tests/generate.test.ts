@@ -163,6 +163,44 @@ test("reylo generate typescript writes the drivers the package it is written int
   assert.equal(drivers(bare), "reylo.durableObjectDriver, reylo.syncSqliteDriver, reylo.libsqlDriver, reylo.d1Driver");
 });
 
+test("reylo generate typescript refuses a file that holds no statement: an empty one, or one of comments and semicolons alone", async () => {
+  const root = project(
+    {
+      "q/empty.sql": "",
+      "q/blank.sql": "  \n\n",
+      "q/comment_only.sql": "-- nothing yet\n/* later */\n",
+      "q/semicolons.sql": "-- nothing yet\n;\n;\n",
+      "q/list_users.sql": "-- Every user.\nselect id, name from users order by id;\n",
+    },
+    { sqlite: SQLITE },
+  );
+  const none = "A typed .sql file holds one statement and this one holds none: it is empty, or only comments and semicolons.";
+  for (const file of ["empty", "blank", "comment_only", "semicolons"]) {
+    assert.deepEqual(await generate([`q/${file}.sql`], join(root, "out.ts"), root), { ok: false, errors: [`q/${file}.sql:1:1: ${none}`] }, file);
+  }
+  assert.equal(existsSync(join(root, "out.ts")), false);
+  const refused = reylo(root, ["generate", "typescript", "q/comment_only.sql", "--out", "out.ts"]);
+  assert.deepEqual(refused, { status: 1, out: "", err: `✗ q/comment_only.sql:1:1: ${none}\n` });
+  // A statement beside its comments and its closing semicolon is one statement.
+  assert.deepEqual(await generate(["q/list_users.sql"], join(root, "out.ts"), root), { ok: true, path: join(root, "out.ts"), changed: true });
+  await closeSessions();
+});
+
+test("Postgres: reylo generate typescript refuses a file that holds no statement, which Postgres itself answers with no rows", { skip: pgLive }, async () => {
+  const { url, drop } = await postgresDatabase("generate_empty", "create table users (id int primary key)");
+  try {
+    const root = project({ "q/empty.sql": "", "q/comment_only.sql": "-- nothing yet\n" }, { env: `DATABASE_URL=${url}\n` });
+    const none = "A typed .sql file holds one statement and this one holds none: it is empty, or only comments and semicolons.";
+    for (const file of ["empty", "comment_only"]) {
+      assert.deepEqual(await generate([`q/${file}.sql`], join(root, "out.ts"), root), { ok: false, errors: [`q/${file}.sql:1:1: ${none}`] }, file);
+    }
+    assert.equal(existsSync(join(root, "out.ts")), false);
+  } finally {
+    await closeSessions();
+    await drop();
+  }
+});
+
 test("reylo generate typescript writes nothing where a name is taken twice or reserved, a statement fails, or the file is not its own", async () => {
   const root = project(
     {

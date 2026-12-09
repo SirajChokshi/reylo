@@ -47,6 +47,13 @@ const user: getUser.Row | null = await getUser.run(db, params);
 
 ### Names
 
+An empty `.sql` file fails, and so does one of only comments and semicolons:
+
+```terminal
+$ npx reylo generate typescript 'src/queries/**/*.sql' --out src/queries.ts
+✗ src/queries/later.sql:1:1: A typed .sql file holds one statement and this one holds none: it is empty, or only comments and semicolons.
+```
+
 Two `.sql` files with the same name fail, whatever folders they're in:
 
 ```terminal

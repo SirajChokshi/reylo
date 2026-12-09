@@ -158,7 +158,10 @@ enum Round {
 fn round<Db: Database>(sql: &str, answers: &mut Answers<Db::Describe>) -> Result<Round, String> {
     Db::unbundle(answers);
     let answers: &Answers<Db::Describe> = answers;
-    match crate::stack::run(move || Db::round(sql, answers)) {
+    // A host that replays the analysis itself, as the binary does, refuses a text that holds no
+    // statement as the request protocol does ([`crate::api::call`]).
+    let refused = crate::api::no_statement::<Db>(sql);
+    match refused.map_or_else(|| crate::stack::run(move || Db::round(sql, answers)), |analysis| Response::Analysis { analysis }) {
         Response::Analysis { mut analysis } => {
             crate::api::finish(&mut analysis, sql, Db::DIALECT);
             Ok(Round::Done(Box::new(analysis)))

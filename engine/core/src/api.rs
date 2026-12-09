@@ -298,6 +298,18 @@ pub struct Analysis {
     pub places: Vec<Option<Place>>,
 }
 
+/// The analysis of a statement that holds none, which every database refuses the same way, before
+/// it is asked anything; `None` for a statement that holds one, and for text the lexer refuses,
+/// whose error is the dialect's own.
+pub(crate) fn no_statement<D: Database>(sql: &str) -> Option<Analysis> {
+    let lexed = lex::lex(sql, D::DIALECT).ok()?;
+    if lex::holds_statement(sql, &lexed, D::DIALECT) {
+        return None;
+    }
+    let diagnostic = crate::analysis::diag(lex::no_statement(), 0, sql.trim_end().len(), 10);
+    Some(crate::analysis::bare(sql, &lexed, D::DIALECT, vec![diagnostic]))
+}
+
 /// What every analysis of `sql` carries beside what its database's engine read: the prose of the
 /// comment above the statement, and where the statement writes each column's name.
 pub(crate) fn finish(analysis: &mut Analysis, sql: &str, dialect: Dialect) {
@@ -413,7 +425,7 @@ fn call_here<D: Database>(request: &str) -> String {
             },
             Ok(Request::Analyze { sql, mut answers, .. }) => {
                 D::unbundle(&mut answers);
-                match D::round(&sql, &answers) {
+                match no_statement::<D>(&sql).map_or_else(|| D::round(&sql, &answers), |analysis| Response::Analysis { analysis }) {
                     Response::Analysis { mut analysis } => {
                         finish(&mut analysis, &sql, D::DIALECT);
                         Response::Analysis { analysis }

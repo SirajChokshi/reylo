@@ -1232,6 +1232,37 @@ pub fn several_statements() -> String {
     format!("A typed .sql file holds one statement and this one holds several, {LEAVE_OUT}.")
 }
 
+/// Whether the text holds a statement at all: anything but whitespace, comments and semicolons,
+/// read as the dialect reads them.
+pub fn holds_statement(sql: &str, lexed: &Lexed, dialect: Dialect) -> bool {
+    // MySQL runs the text of a `/*! … */` comment, so one is a statement's text, which the
+    // analysis refuses by name.
+    let past = |mut i: usize| {
+        if dialect != Dialect::Mysql {
+            return past_comments(sql, lexed, dialect, i);
+        }
+        let rules = crate::lexical::Rules::of(dialect);
+        loop {
+            i = rules.skip_spaces(sql.as_bytes(), i);
+            match lexed.opaque.iter().find(|&&(start, _)| start == i && is_comment(&sql[start..]) && !sql[start..].starts_with("/*!")) {
+                Some(&(_, end)) => i = end,
+                None => return i,
+            }
+        }
+    };
+    let mut i = past(0);
+    while sql.as_bytes().get(i) == Some(&b';') {
+        i = past(i + 1);
+    }
+    i < sql.len()
+}
+
+/// The error of a file that holds no statement, on every database: analyzed, it would be a query
+/// of no columns that returns no rows.
+pub fn no_statement() -> String {
+    "A typed .sql file holds one statement and this one holds none: it is empty, or only comments and semicolons.".to_string()
+}
+
 /// The database's error on a command ([`Statement::Command`]), with how to leave the file out of
 /// the type check: a migration's `CREATE TABLE` prepares against a schema that already has the
 /// table on SQLite, and fails there.
@@ -1340,6 +1371,29 @@ mod tests {
 
     fn names(sql: &str, d: Dialect) -> Vec<String> {
         lex(sql, d).unwrap().params
+    }
+
+    #[test]
+    fn a_text_of_whitespace_comments_and_semicolons_holds_no_statement() {
+        let holds = |sql: &str, d: Dialect| holds_statement(sql, &lex(sql, d).unwrap(), d);
+        for d in [Dialect::Postgres, Dialect::Mysql, Dialect::Sqlite, Dialect::Clickhouse, Dialect::Sqlserver] {
+            assert!(!holds("", d), "{d:?}");
+            assert!(!holds("  \n\t\n", d), "{d:?}");
+            assert!(!holds("-- nothing\n/* still nothing */\n", d), "{d:?}");
+            assert!(!holds("; ;\n;\n", d), "{d:?}");
+            assert!(!holds("/* ; */ ; -- ;\n", d), "{d:?}");
+            assert!(holds("-- one\nselect 1;\n", d), "{d:?}");
+            assert!(holds("select ';' as a", d), "{d:?}");
+        }
+        // Each dialect's own comments: MySQL's `#` and its `--` only before a space, ClickHouse's `//`.
+        assert!(!holds("# nothing\n", Dialect::Mysql));
+        assert!(!holds("// nothing\n", Dialect::Clickhouse));
+        // MySQL's `--` starts a comment only before a space, so `--nothing` is code.
+        assert!(holds("--nothing\n", Dialect::Mysql));
+        // MySQL runs the text of a `/*! … */` comment, which is a statement.
+        assert!(holds("/*! select 1 */", Dialect::Mysql));
+        // Postgres ends a `--` comment at a carriage return, so what follows one is a statement.
+        assert!(holds("-- note\rselect 1", Dialect::Postgres));
     }
 
     #[test]
