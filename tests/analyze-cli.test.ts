@@ -246,6 +246,59 @@ test("analyze warns on standard error of a table a statement reads whole where a
   assert.equal(run.stderr, ["q/by_name.sql:1:16: warning: SQLite reads every row of users: no index serves its filter on name", "  select id from users where name = :name", "                 ^^^^^", ""].join("\n"));
 });
 
+test("analyze from a workspace root reads each file with the project of the package that holds it, as the type check does", () => {
+  // A workspace whose root and whose two packages each name their own database and codecs.
+  const root = mkdtempSync(join(tmpdir(), "reylo-analyze-cli-"));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ private: true, workspaces: ["packages/*"] }));
+  writeFileSync(join(root, ".env"), "DATABASE_URL=file:./root.db\n");
+  writeFileSync(join(root, ".reylo.yaml"), "js:\n  codecs:\n    bytes: string\n");
+  const table = (file: string, sql: string) => {
+    const db = new DatabaseSync(file);
+    db.exec(sql);
+    db.close();
+  };
+  table(join(root, "root.db"), "create table files (body blob not null)");
+  writeFileSync(join(root, "root.sql"), "select body from files\n");
+  const pkg = (name: string, codec: string, of: string) => {
+    const dir = join(root, "packages", name);
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), "{}");
+    writeFileSync(join(dir, ".env"), "DATABASE_URL=file:./app.db\n");
+    writeFileSync(join(dir, ".reylo.yaml"), codec);
+    table(join(dir, "app.db"), `create table ${of} (body blob not null)`);
+    writeFileSync(join(dir, "src", "list.sql"), `select body from ${of}\n`);
+  };
+  pkg("app", "", "members");
+  pkg("lib", "js:\n  codecs:\n    bytes: string\n", "items");
+  const typescript = (cwd: string, args: string[], env: Record<string, string> = {}) => spawnSync(nativeBinary(), ["analyze", "--format", "typescript", ...args], { cwd, env: { ...inherited(), ...env }, encoding: "utf8" });
+  // From the root, the package's file is read on the package's database, with the package's codecs.
+  const fromRoot = typescript(root, ["packages/app/src/list.sql"]);
+  assert.equal(fromRoot.status, 0, fromRoot.stderr);
+  assert.equal(fromRoot.stdout, "type Returns = { body: Uint8Array }[];\n");
+  const fromPackage = typescript(join(root, "packages", "app"), ["src/list.sql"]);
+  assert.equal(fromPackage.stdout, fromRoot.stdout);
+  // A directory that spans packages reads each file with its own package's, and the root's own file with the root's.
+  const spanning = typescript(root, ["packages", "root.sql"]);
+  assert.equal(spanning.status, 0, spanning.stderr);
+  assert.equal(spanning.stdout, ["// packages/app/src/list.sql\ntype Returns = { body: Uint8Array }[];\n", "// packages/lib/src/list.sql\ntype Returns = { body: string }[];\n", "// root.sql\ntype Returns = { body: string }[];\n"].join("\n"));
+  // A statement of no file takes the project around the working directory.
+  const statement = typescript(root, ["--sql", "select body from files"]);
+  assert.equal(statement.status, 0, statement.stderr);
+  assert.equal(statement.stdout, "type Returns = { body: string }[];\n");
+  // A package with no database of its own is told so from the root too, rather than reading the root's.
+  rmSync(join(root, "packages", "app", ".env"));
+  const none = typescript(root, ["packages/app/src/list.sql"]);
+  assert.equal(none.status, 2);
+  assert.match(none.stderr, /No database URL/);
+  // REYLO_CONFIG names one project file for every statement, read from the working directory.
+  writeFileSync(join(root, "packages", "app", ".env"), "DATABASE_URL=file:./app.db\n");
+  writeFileSync(join(root, "root.db"), "");
+  table(join(root, "root.db"), "create table members (body blob not null)");
+  const configured = typescript(root, ["packages/app/src/list.sql"], { REYLO_CONFIG: ".reylo.yaml" });
+  assert.equal(configured.status, 0, configured.stderr);
+  assert.equal(configured.stdout, "type Returns = { body: string }[];\n");
+});
+
 test("analyze reads a relative SQLite path in --url from the working directory, and the project's from its root", () => {
   const root = project({});
   mkdirSync(join(root, "sub"));

@@ -270,8 +270,13 @@ fn place(text: &str, offset: usize) -> String {
 
 impl Project {
     pub fn resolve(cwd: &Path, env: HashMap<String, String>) -> Result<Project, String> {
-        let file = find(cwd, &env);
-        let root = file.as_deref().and_then(Path::parent).map(Path::to_path_buf).or_else(|| package_dir(cwd, &env)).unwrap_or_else(|| cwd.to_path_buf());
+        Self::resolve_from(cwd, cwd, env)
+    }
+
+    /// The project of the file in the directory `dir`, as the type check reads a `.sql` file's: found from `dir`, with `REYLO_CONFIG` and the paths of messages read from the working directory `cwd`.
+    pub fn resolve_from(dir: &Path, cwd: &Path, env: HashMap<String, String>) -> Result<Project, String> {
+        let file = if env.get("REYLO_CONFIG").is_some_and(|f| !f.is_empty()) { find(cwd, &env) } else { find(dir, &env) };
+        let root = file.as_deref().and_then(Path::parent).map(Path::to_path_buf).or_else(|| package_dir(dir, &env)).unwrap_or_else(|| dir.to_path_buf());
         // Both names beside one another: whichever were read, edits to the other would do nothing.
         // Said before anything wrong inside one, which keeping the other may leave moot. An empty
         // REYLO_CONFIG names no file, as `find` reads it.

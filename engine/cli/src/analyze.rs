@@ -60,12 +60,9 @@ enum Format {
     Rust,
 }
 
-/// What the formats take beyond the analysis: the project file's settings for TypeScript, and the
-/// crate's for Rust.
-struct Settings {
-    codecs: Value,
-    allow_nested_arrays: bool,
-    /// The working directory, which a statement of no file takes the Rust crate of.
+/// The working directory, which a statement of no file takes the Rust crate of, and whether
+/// standard output is a terminal.
+struct Output {
     cwd: PathBuf,
     terminal: bool,
 }
@@ -195,61 +192,47 @@ pub fn run(args: &[String]) -> i32 {
         Ok(target) => target,
         Err(message) => return fail(&message),
     };
-    let (dialect, project, cwd) = (target.dialect, &target.project, target.cwd.clone());
     // The Rust crate types the statements of the databases sqlx has a driver for.
     if format == Format::Rust {
-        if let Err(why) = reylo_build::Dialect::of_engine(dialect) {
-            return fail(&format!("Cannot print a Rust module for {}: {why}. Its types print with --format typescript.", dialect.title()));
+        for dialect in target.inputs.iter().map(|typed| typed.dialect) {
+            if let Err(why) = reylo_build::Dialect::of_engine(dialect) {
+                return fail(&format!("Cannot print a Rust module for {}: {why}. Its types print with --format typescript.", dialect.title()));
+            }
         }
     }
-    let settings = Settings {
-        codecs: serde_json::to_value(&project.config.js.codecs).unwrap_or(Value::Null),
-        allow_nested_arrays: project.config.allow_nested_arrays.unwrap_or(false),
-        cwd,
-        terminal: std::io::stdout().is_terminal(),
-    };
+    let output = Output { cwd: target.cwd.clone(), terminal: std::io::stdout().is_terminal() };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-    runtime.block_on(analyze_all(&target, format, &settings))
+    runtime.block_on(analyze_all(&target, format, &output))
 }
 
-/// What a command that reads a project's statements reads: the project, its statements, and the
-/// database it names, as `reylo analyze` and `reylo lint` find them.
-pub(crate) struct Target {
+/// One statement, with the project of the package that holds its file, which the type check and
+/// `reylo generate typescript` read it with, and the database that project names. A statement of
+/// no file takes the project around the working directory.
+pub(crate) struct Typed {
+    pub(crate) input: Input,
     pub(crate) project: Project,
-    pub(crate) inputs: Vec<Input>,
-    /// The database's URL, and where it came from, which a message about it names as the type check does.
+    /// The database's URL.
     pub(crate) url: String,
     /// Whether `--url` gave the URL.
     pub(crate) given: bool,
     pub(crate) dialect: Dialect,
     /// The directory a relative SQLite path in the URL is read from.
     pub(crate) base: PathBuf,
-    pub(crate) cwd: PathBuf,
 }
 
-impl Target {
-    /// The project around the working directory, the statements `sql` and `paths` name, and the
-    /// database `url` names, else the project's; `command` names the command in a notice.
-    pub(crate) fn read(command: &str, sql: Option<String>, paths: &[String], url: Option<String>) -> Result<Target, String> {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let project = project(&cwd)?;
-        if let Some(notice) = project.notice() {
-            eprintln!("reylo {command}: {notice}");
-        }
-        let mut inputs: Vec<Input> = sql.map(|sql| Input { file: None, path: None, sql }).into_iter().collect();
-        let (found, ignored) = files(paths, &cwd)?;
-        inputs.extend(found);
-        if inputs.is_empty() {
-            return Err(reylo_build::files::none_found(paths, &ignored, &cwd));
-        }
-        Target::of(project, inputs, url, cwd)
+impl Typed {
+    /// The project of the package that holds the statement's file, or around `cwd` for a statement of no file.
+    pub(crate) fn project_of(input: &Input, cwd: &Path) -> Result<Project, String> {
+        let dir = input.path.as_deref().and_then(Path::parent).map_or_else(|| cwd.to_path_buf(), Path::to_path_buf);
+        let env: HashMap<String, String> = std::env::vars_os().map(|(name, value)| (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned())).collect();
+        Project::resolve_from(&dir, cwd, env)
     }
 
-    /// The project `project` and its database, which `url` names, else the project's, with the
-    /// statements `inputs`.
-    pub(crate) fn of(project: Project, inputs: Vec<Input>, url: Option<String>, cwd: PathBuf) -> Result<Target, String> {
+    /// The statement `input` with its project, and the database `url` names, else the project's.
+    fn of(input: Input, url: Option<&str>, cwd: &Path) -> Result<Typed, String> {
+        let project = Typed::project_of(&input, cwd)?;
         let given = url.is_some();
-        let (url, source) = match url.map(|url| Ok(Some((url, "--url".to_string())))).unwrap_or_else(|| project.analysis_url()) {
+        let (url, source) = match url.map(|url| Ok(Some((url.to_string(), "--url".to_string())))).unwrap_or_else(|| project.analysis_url()) {
             Ok(Some((url, source))) if !url.is_empty() => (url, source),
             Ok(_) => return Err(project.missing_url()),
             Err(message) => return Err(message),
@@ -259,13 +242,13 @@ impl Target {
         };
         // A relative SQLite path in a URL typed on the command line is the shell's, from the working
         // directory; one in the project's URL is from the project's root, as the type check reads it.
-        let base = if given { cwd.clone() } else { project.root.clone() };
+        let base = if given { cwd.to_path_buf() } else { project.root.clone() };
         if dialect == Dialect::Sqlite {
             if let Err(why) = project::sqlite_path(&url, &base) {
                 return Err(format!("Cannot read the SQLite URL {url} ({source}): {why}."));
             }
         }
-        Ok(Target { project, inputs, url, given, dialect, base, cwd })
+        Ok(Typed { input, project, url, given, dialect, base })
     }
 
     /// A session on the database. A command in `direct_url` that makes a short-lived token is run
@@ -283,11 +266,75 @@ impl Target {
     }
 }
 
-/// The project around `cwd`, with the environment read as Node reads it: a variable that is not
-/// UTF-8 lossily, rather than refused.
-pub(crate) fn project(cwd: &Path) -> Result<Project, String> {
-    let env: HashMap<String, String> = std::env::vars_os().map(|(name, value)| (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned())).collect();
-    Project::resolve(cwd, env)
+/// What a command that reads statements reads: each statement with its project and database, as
+/// `reylo analyze` and `reylo lint` find them.
+pub(crate) struct Target {
+    pub(crate) inputs: Vec<Typed>,
+    pub(crate) cwd: PathBuf,
+}
+
+impl Target {
+    /// The statements `sql` and `paths` name, each with its project, and the database `url` names,
+    /// else each project's; `command` names the command in a notice.
+    pub(crate) fn read(command: &str, sql: Option<String>, paths: &[String], url: Option<String>) -> Result<Target, String> {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let mut inputs: Vec<Input> = sql.map(|sql| Input { file: None, path: None, sql }).into_iter().collect();
+        let (found, ignored) = files(paths, &cwd)?;
+        inputs.extend(found);
+        if inputs.is_empty() {
+            return Err(reylo_build::files::none_found(paths, &ignored, &cwd));
+        }
+        let target = Target::of(inputs, url, cwd)?;
+        // Each project's notice once, however many of its statements are read.
+        let mut noticed: Vec<PathBuf> = Vec::new();
+        for one in &target.inputs {
+            let key = one.project.file.clone().unwrap_or_else(|| one.project.root.clone());
+            if !noticed.contains(&key) {
+                if let Some(notice) = one.project.notice() {
+                    eprintln!("reylo {command}: {notice}");
+                }
+                noticed.push(key);
+            }
+        }
+        Ok(target)
+    }
+
+    /// The statements `inputs`, each with its project and database.
+    pub(crate) fn of(inputs: Vec<Input>, url: Option<String>, cwd: PathBuf) -> Result<Target, String> {
+        let mut typed = Vec::new();
+        for input in inputs {
+            typed.push(Typed::of(input, url.as_deref(), &cwd)?);
+        }
+        Ok(Target { inputs: typed, cwd })
+    }
+}
+
+/// The sessions a run has opened, one for each database, URL and directory a relative SQLite path
+/// is read from, so that statements of one project share a connection.
+#[derive(Default)]
+pub(crate) struct Sessions(Vec<(Dialect, String, PathBuf, Session)>);
+
+impl Sessions {
+    /// The session for `typed`'s database, opened if this run has none yet; its place.
+    pub(crate) async fn open(&mut self, typed: &Typed) -> Result<usize, String> {
+        if let Some(at) = self.0.iter().position(|(dialect, url, base, _)| *dialect == typed.dialect && *url == typed.url && *base == typed.base) {
+            return Ok(at);
+        }
+        let session = typed.open().await?;
+        self.0.push((typed.dialect, typed.url.clone(), typed.base.clone(), session));
+        Ok(self.0.len() - 1)
+    }
+
+    pub(crate) fn get(&mut self, at: usize) -> &mut Session {
+        &mut self.0[at].3
+    }
+
+    /// Drops what each session remembers of the schema.
+    pub(crate) fn forget(&mut self) {
+        for (_, _, _, session) in &mut self.0 {
+            session.forget();
+        }
+    }
 }
 
 fn format_of(name: &str) -> Option<Format> {
@@ -300,13 +347,8 @@ fn format_of(name: &str) -> Option<Format> {
     }
 }
 
-async fn analyze_all(target: &Target, format: Format, settings: &Settings) -> i32 {
-    let (dialect, project) = (target.dialect, &target.project);
-    let mut session = match target.open().await {
-        Ok(session) => session,
-        Err(message) => return fail(&message),
-    };
-    let version = DialectVersion { name: dialect.name().to_string(), version: session.version().to_string() };
+async fn analyze_all(target: &Target, format: Format, output: &Output) -> i32 {
+    let mut sessions = Sessions::default();
     let mut flagged = false;
     // Whether a statement is printed yet, which the next one is set apart from.
     let mut shown = false;
@@ -315,8 +357,14 @@ async fn analyze_all(target: &Target, format: Format, settings: &Settings) -> i3
     // A run of one statement prints it alone, since the caller named its file; a run of several
     // names each one's file, which tells them apart.
     let several = target.inputs.len() > 1;
-    for (at, input) in target.inputs.iter().enumerate() {
-        let (descriptor, analysis) = match check(&mut session, &input.sql, &version, dialect, project).await {
+    for (at, typed) in target.inputs.iter().enumerate() {
+        let (dialect, project, input) = (typed.dialect, &typed.project, &typed.input);
+        let session = match sessions.open(typed).await {
+            Ok(place) => sessions.get(place),
+            Err(message) => return fail(&message),
+        };
+        let version = DialectVersion { name: dialect.name().to_string(), version: session.version().to_string() };
+        let (descriptor, analysis) = match check(session, &input.sql, &version, dialect, project).await {
             Ok(checked) => checked,
             Err(failure) => return fail(&failed(input, &failure)),
         };
@@ -336,7 +384,7 @@ async fn analyze_all(target: &Target, format: Format, settings: &Settings) -> i3
         flagged |= !descriptor.diagnostics.is_empty();
         report(input.file.as_deref(), &input.sql, &descriptor.diagnostics);
         // Two statements a person reads are a blank line apart; a pipe takes a line each.
-        let gap = shown && (format != Format::Json || settings.terminal);
+        let gap = shown && (format != Format::Json || output.terminal);
         let file = input.file.as_deref().filter(|_| several);
         let header = file.map(|file| format!("// {file}\n")).unwrap_or_default();
         match format {
@@ -358,13 +406,13 @@ async fn analyze_all(target: &Target, format: Format, settings: &Settings) -> i3
                     if gap {
                         println!();
                     }
-                    println!("{}", if settings.terminal { crate::compact_json::compact(&line) } else { line.to_string() });
+                    println!("{}", if output.terminal { crate::compact_json::compact(&line) } else { line.to_string() });
                 }
                 shown = true;
             }
             Format::TypeScript => {
                 let printed = match &analyzed {
-                    Some(analysis) => crate::typescript::printed(analysis, dialect, &settings.codecs, settings.allow_nested_arrays),
+                    Some(analysis) => crate::typescript::printed(analysis, dialect, &serde_json::to_value(&project.config.js.codecs).unwrap_or(Value::Null), project.config.allow_nested_arrays.unwrap_or(false)),
                     None => crate::typescript::Printed::unknown(),
                 };
                 if gap {
@@ -380,7 +428,7 @@ async fn analyze_all(target: &Target, format: Format, settings: &Settings) -> i3
                 let Ok(rust_dialect) = reylo_build::Dialect::of_engine(dialect) else { unreachable!("refused above") };
                 // The crate a file is in names the types its module may use, as for `reylo generate`;
                 // a statement of no file takes the working directory's.
-                let dir = input.path.as_deref().and_then(Path::parent).unwrap_or(&settings.cwd);
+                let dir = input.path.as_deref().and_then(Path::parent).unwrap_or(&output.cwd);
                 let options = reylo_build::generate::options_for(dir, &mut crates);
                 match reylo_build::generate::module_text(rust_dialect, options, analysis) {
                     Ok(module) => {
