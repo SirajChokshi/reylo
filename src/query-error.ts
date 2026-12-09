@@ -300,7 +300,10 @@ export function readSqlserverError(error: unknown): SqlserverQueryError | undefi
   if (number === undefined || !Number.isInteger(number) || number <= 0) return undefined;
   const int = (v: unknown) => (typeof v === "number" ? v : undefined);
   const message = text(original?.message) ?? e.message;
-  return new DatabaseError(message, error, { number, state: int(e.state ?? original?.state), class: int(e.class ?? original?.class), ...sqlserverNames(number, message) }) as SqlserverQueryError;
+  const read = new DatabaseError(message, error, { number, state: int(e.state ?? original?.state), class: int(e.class ?? original?.class), ...sqlserverNames(number, message) });
+  // Error keeps `message` off the enumerable fields. The SQL Server error lists it with them, so a copy of the error keeps the server's message.
+  Object.defineProperty(read, "message", { value: message, writable: true, enumerable: true, configurable: true });
+  return read as SqlserverQueryError;
 }
 
 /** What a SQL Server message names, for the errors that name a constraint, a table or a column. */
