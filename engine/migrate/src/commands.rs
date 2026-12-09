@@ -10106,14 +10106,10 @@ async fn reset_on(db: &mut Db, server: &mut Server, opts: &Options, log: Log<'_>
     // A project that ran its migrations with no lock stays without one: emptied, it looks new.
     let keep_free = lock_free(opts) && read_history(db).await?.iter().any(|r| r.applied);
     let rebuilt = with_lock!(db, opts, log, |_held| async {
-        let code = match emptied(db, server, opts, log).await? {
-            0 => dev_locked(db, server, opts, "", log).await?,
-            code => code,
-        };
-        if keep_free {
-            let _ = std::fs::remove_file(&opts.lock);
+        match emptied(db, server, opts, log).await? {
+            0 => dev_locked(db, server, opts, "", !keep_free, log).await,
+            code => Ok(code),
         }
-        Ok(code)
     });
     match rebuilt? {
         0 => {}
@@ -13974,11 +13970,13 @@ fn replay_problem(file: &str, sql: &str, d: Dialect) -> Option<Problem> {
 #[cfg(feature = "cli")]
 async fn dev_on(db: &mut Db, server: &mut Server, swept: usize, opts: &Options, heading: &str, log: Log<'_>) -> Result<i32, Error> {
     swept_note(&server, swept, log);
-    with_lock!(db, opts, log, |_held| dev_locked(db, server, opts, heading, log))
+    with_lock!(db, opts, log, |_held| dev_locked(db, server, opts, heading, true, log))
 }
 
+/// `first`: whether a project with no lock and nothing run yet gets its first lock from this run.
+/// `db reset` passes false for a project that ran its migrations with no lock, which stays without one.
 #[cfg(feature = "cli")]
-async fn dev_locked(db: &mut Db, server: &mut Server, opts: &Options, heading: &str, log: Log<'_>) -> Result<i32, Error> {
+async fn dev_locked(db: &mut Db, server: &mut Server, opts: &Options, heading: &str, first: bool, log: Log<'_>) -> Result<i32, Error> {
     let d = db.dialect();
     let (files, strays) = opts.migrations()?;
     let mut problems = file_problems(opts, &files, &strays, opts.schema_text()?.as_deref(), d);
@@ -14008,7 +14006,7 @@ async fn dev_locked(db: &mut Db, server: &mut Server, opts: &Options, heading: &
     }
     let applied: Vec<&HistoryRow> = history.iter().filter(|r| r.applied).collect();
     // A project with no lock and nothing run yet is new, not lock-free: dev writes its first lock.
-    let first_lock = lock_free(opts) && applied.is_empty();
+    let first_lock = first && lock_free(opts) && applied.is_empty();
     // The history as far as it agrees with the files: each row's file there, where the lock puts it,
     // with the text it ran.
     let agree = if lock_free(opts) {
