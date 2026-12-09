@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeF
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { defineQuery, mysqlErrors, postgresErrors, type MysqlClient, type MysqlCode, type MysqlNarrowing, type MysqlQueryError, type PostgresClient, type PostgresCondition, type PostgresNarrowing, type PostgresQueryError, type Query, type SqliteCode, type SqliteNarrowing, type SqliteQueryError } from "../src/index.ts";
-import { readMysqlError, readPostgresError, readSqliteError } from "../src/query-error.ts";
+import { readClickhouseError, readMysqlError, readPostgresError, readSqliteError, readSqlserverError } from "../src/query-error.ts";
 import { queryErrorType } from "../src/module-types.ts";
 import { MYSQL_CODES } from "../src/error-codes-mysql.ts";
 import type { Analysis, Dialect } from "../src/engine.ts";
@@ -209,6 +209,20 @@ test("SQLite: the error each driver throws reads as one, its most specific code 
     }
     assert.deepEqual(fields(read), expected, label);
     assert.equal(read!.cause, error, label);
+  }
+});
+
+test("a copy of a query error keeps the server's message, on every dialect", () => {
+  const errors = [
+    readPostgresError(thrown(`duplicate key value violates unique constraint "users_email_key"`, { severity: "ERROR", code: "23505" })),
+    readMysqlError(thrown("Duplicate entry 'a' for key 'users.email'", { errno: 1062, sqlState: "23000", sqlMessage: "Duplicate entry 'a' for key 'users.email'" })),
+    readSqliteError(thrown("UNIQUE constraint failed: users.email", { code: "SQLITE_CONSTRAINT_UNIQUE" })),
+    readSqlserverError(thrown("Violation of UNIQUE KEY constraint 'UQ_users_email'.", { number: 2627, state: 1, class: 14 })),
+    readClickhouseError(thrown("Code: 60. DB::Exception: Unknown table expression identifier 'events' (UNKNOWN_TABLE)", { code: "60" })),
+  ];
+  for (const error of errors) {
+    assert.ok(error);
+    assert.equal(JSON.parse(JSON.stringify(error)).message, error.message);
   }
 });
 
