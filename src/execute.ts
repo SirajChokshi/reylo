@@ -1059,6 +1059,7 @@ function checkValue(query: QueryModule, kind: Kind | undefined, type: EngineType
   const checks = query.valueChecks;
   if (kind !== undefined && TIME.test(kind)) (checks?.time ?? needs(query, "timeCheck"))(kind, name, v);
   if (kind !== undefined && BYTES.test(kind)) (checks?.binary ?? needs(query, "binaryCheck"))(kind, name, v);
+  if (kind !== undefined && /\bint/.test(kind)) (checks?.integer ?? needs(query, "integerCheck"))(kind, name, v, query.dialect);
   if (typeof v === "number" && !Number.isFinite(v) && query.dialect !== "clickhouse") {
     if (checks?.nonFinite) checks.nonFinite(type, name, v, query.dialect);
     else if (query.dialect !== "postgres" || type?.kind === "float" || type?.kind === "decimal") needs(query, "nonFiniteCheck");

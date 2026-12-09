@@ -46,7 +46,8 @@ test("a module imports each piece its parameters and columns need, and no other:
   const template = FIXTURES.find((f) => f.name.startsWith("postgres"))!.input;
   const of = (columns: EngineType[], params: EngineType[] = [], dialect: ModuleInput["dialect"] = "postgres", allowNestedArrays = false) =>
     moduleImports({ ...template, dialect, allowNestedArrays, codecs: {}, analysis: { ...template.analysis, columns: columns.map((type, i) => ({ name: `c${i}`, type })), params: params.map((type, i) => ({ name: `p${i}`, type })) } as ModuleInput["analysis"] }).pieces.filter((p) => /Check$|^arrayDimensions$/.test(p));
-  assert.deepEqual(of([pg("int4")], [pg("int4"), pg("text")]), []);
+  assert.deepEqual(of([pg("int4")], [pg("int4"), pg("text")]), ["integerCheck"]);
+  assert.deepEqual(of([], [array(pg("int8"))]), ["integerCheck"]);
   assert.deepEqual(of([array(pg("int4"))]), ["arrayDimensions"]);
   assert.deepEqual(of([array(pg("int4"))], [], "postgres", true), [], "under allow_nested_arrays an array of no JSON nests freely");
   assert.deepEqual(of([array(pg("jsonb"))], [], "postgres", true), ["arrayDimensions"]);

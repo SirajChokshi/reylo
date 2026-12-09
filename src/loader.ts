@@ -196,6 +196,7 @@ function moduleValueChecks(m: ModuleInput): (readonly [check: string, piece: str
   return [
     ...(kinds.some((k) => /\b(?:timestamptz|timestamp|date)\b/.test(k)) ? [["time", "timeCheck"] as const] : []),
     ...(kinds.some((k) => /\bbytes\b/.test(k)) ? [["binary", "binaryCheck"] as const] : []),
+    ...(kinds.some((k) => /\bint/.test(k)) ? [["integer", "integerCheck"] as const] : []),
     ...(nonFinite ? [["nonFinite", "nonFiniteCheck"] as const] : []),
   ];
 }
