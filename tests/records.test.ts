@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Session } from "../src/analyze.ts";
+import { ParameterError } from "../src/values.ts";
 import { sqlModule } from "../src/loader.ts";
 import { DRIVERS, INDEX, MODULE, MYSQL, driver, mysqlDatabase, mysqlLive, pgLive, postgresDatabase } from "./helpers.ts";
 
@@ -155,9 +156,34 @@ test("a MySQL SET is a Set of its members on mysql2 and mariadb, and a parameter
       assert.deepEqual(await select.run(client, { tags: new Set(["c", "a"]) }), [{ id: 1, tags: new Set(["a", "c"]) }]);
       assert.deepEqual(await select.run(client, { tags: new Set() }), [{ id: 2, tags: new Set() }]);
     }
+    // An array is refused before the statement runs: sent as its text, it would match no row in a
+    // comparison, and an insert would fail with the server's "Data truncated".
+    for (const client of [mysql2, mariadb]) {
+      await assert.rejects(select.run(client, { tags: ["a", "c"] }), (e: Error) => e instanceof ParameterError && e.message === 'get_tagged.sql: Parameter "tags" is an array, and a SET parameter takes a Set of its members, or an array of them where js.codecs.set is Array in the project file.');
+      await assert.rejects(insert.run(client, { id: 3, tags: ["a", "c"] }), (e: Error) => e instanceof ParameterError && e.message === 'insert_tagged.sql: Parameter "tags" is an array, and a SET parameter takes a Set of its members, or an array of them where js.codecs.set is Array in the project file.');
+    }
+    assert.deepEqual(await own.rows("select id from tagged order by id"), [{ id: 1 }, { id: 2 }]);
   } finally {
     await mysql2.end();
     await mariadb.end();
+    for (const session of Session.opened()) await session.close();
+    await own.drop();
+  }
+});
+
+test("with js.codecs.set Array, a SET parameter takes an array, which a comparison matches and an insert writes as the Set would", { skip: mysqlLive, timeout: 60_000 }, async () => {
+  const own = await mysqlDatabase("reylo_records_set_array", "create table tagged (id int primary key, tags set('a','b','c') not null)");
+  const root = project(own.url, "js:\n  codecs:\n    set: Array\n", ["mysql2"]);
+  const mysql2 = await driver("mysql2/promise").createConnection(own.url);
+  try {
+    const insert = await built(root, "insert_tagged", "insert into tagged (id, tags) values (:id, :tags)");
+    const select = await built(root, "get_tagged", "select id, tags from tagged where tags = :tags");
+    await insert.run(mysql2, { id: 1, tags: ["c", "a"] });
+    assert.deepEqual(await select.run(mysql2, { tags: ["a", "c"] }), [{ id: 1, tags: ["a", "c"] }]);
+    assert.deepEqual(await select.run(mysql2, { tags: ["c", "a"] }), [{ id: 1, tags: ["a", "c"] }]);
+    await assert.rejects(select.run(mysql2, { tags: new Set(["a", "c"]) }), /Parameter "tags" takes an array of the SET's members/);
+  } finally {
+    await mysql2.end();
     for (const session of Session.opened()) await session.close();
     await own.drop();
   }

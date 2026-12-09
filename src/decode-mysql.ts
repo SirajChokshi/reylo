@@ -25,7 +25,7 @@
 // and a column whose kind is `bool` (src/values.ts) is made a boolean after the driver, a value
 // other than 0 or 1 refused (`truth`).
 import { lastOfEach, namesInResult, rowOf } from "./row.ts";
-import { bigInteger, coerce, DecodeError, describe, truth, utf8, withFraction, type Columns, type Kind } from "./values.ts";
+import { bigInteger, coerce, DecodeError, describe, ParameterError, truth, utf8, withFraction, type Columns, type Kind } from "./values.ts";
 import { BUN_MYSQL, bunRows } from "./decode.ts";
 import { readMysqlError } from "./query-error.ts";
 import { driversOf, knexDriver, takeSignal, vectorParameter, type AbortSignal, type AnyClient as Client, type Bound, type DriverClient, type Marks, type QueryModule, type Runtime } from "./execute.ts";
@@ -944,9 +944,13 @@ function mysqlDecoder(name: string, kind: Kind, delim: string | undefined): (v: 
 // left to themselves sent an array as the text "1,2,3" (mysql2's execute() before 3.24) or expanded
 // it into a list of values (mysql2's query(), mariadb).
 function mysqlValue(type: EngineType, _kind: Kind, v: unknown, name: string): unknown {
-  if (type.kind === "array" && isMysqlSet(type) && v instanceof Set) {
-    const labels = type.element.type.kind === "enum" ? type.element.type.values.map((l) => l.value) : undefined;
-    return (labels === undefined ? [...v] : [...v].sort((a, b) => labels.indexOf(a as string) - labels.indexOf(b as string))).join(",");
+  if (type.kind === "array" && isMysqlSet(type)) {
+    // An array is here only where js.codecs.set is not Array, since that codec writes it as the Set first (src/codecs.ts).
+    if (Array.isArray(v)) throw new ParameterError(`Parameter "${name}" is an array, and a SET parameter takes a Set of its members, or an array of them where js.codecs.set is Array in the project file.`);
+    if (v instanceof Set) {
+      const labels = type.element.type.kind === "enum" ? type.element.type.values.map((l) => l.value) : undefined;
+      return (labels === undefined ? [...v] : [...v].sort((a, b) => labels.indexOf(a as string) - labels.indexOf(b as string))).join(",");
+    }
   }
   return type.kind === "array" && bareName(type) === "vector" && Array.isArray(v) ? vectorParameter(v, name, "a VECTOR") : v;
 }
