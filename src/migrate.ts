@@ -233,7 +233,8 @@ export function migrate(options?: MigrateOptions): Promise<string[]>;
 export function migrate(arg?: MigrationStorage | MigrationConnection | ServerClient | MigrateOptions): string[] | Promise<string[]> {
   if (isStorage(arg)) {
     if (embedded === undefined) throw new Error("reylo: this bundle holds no migrations for migrate: build it with Reylo's bundler plugin (reylo/vite, reylo/esbuild, or rule() from reylo/webpack), in a project whose migrations are in reylo/migrations");
-    if ("error" in embedded) throw new Error(`reylo: ${embedded.error}`);
+    // `"error" in` an import webpack inlined, as it inlines `undefined`, fails a production build.
+    if (Object.hasOwn(embedded, "error")) throw new Error(`reylo: ${(embedded as { readonly error: string }).error}`);
     return runMigrations(arg, embedded as readonly Migration[]);
   }
   // A promise that rejects, never a throw, where the build-time half can't be loaded.
@@ -252,7 +253,7 @@ export type ServerClient =
 /** The project's files a deploy reads: those Reylo's bundler plugin put in the bundle, else those in the project's directory. */
 async function deployFiles(): Promise<DeployFiles> {
   if (embeddedFiles !== undefined) {
-    if ("error" in embeddedFiles) throw new Error(`reylo: ${embeddedFiles.error}`);
+    if (Object.hasOwn(embeddedFiles, "error")) throw new Error(`reylo: ${(embeddedFiles as { readonly error: string }).error}`);
     return embeddedFiles as DeployFiles;
   }
   const { files, error } = await buildTime().migrationFiles();

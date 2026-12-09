@@ -1,11 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import webpack from "webpack";
 import loader, { rule } from "../src/webpack.ts";
-import { closeSessions } from "./helpers.ts";
+import { closeSessions, ROOT } from "./helpers.ts";
 
 const SQL = "select id, email from users where id = :id";
 
@@ -115,6 +117,62 @@ test("reylo/webpack fills reylo's placeholder with the project's migrations, whi
   // The build says so, and rebuilds once the project changes.
   assert.match(unreadable.warnings.join("\n"), /^Reylo can't read the project's migrations: /);
   assert.ok(unreadable.dirs.includes(join(root, "reylo")) || unreadable.files.includes(join(root, "reylo")));
+});
+
+/** A production bundle of `migrate`, built with `rule()`, from the checkout's own modules. */
+function productionBuild(root: string): Promise<void> {
+  const strip = join(root, "strip.mjs");
+  writeFileSync(strip, 'import { stripTypeScriptTypes } from "node:module";\nexport default function strip(source) {\n  return stripTypeScriptTypes(source, { mode: "strip" });\n}\n');
+  writeFileSync(join(root, "package.json"), '{ "type": "module" }\n');
+  writeFileSync(join(root, ".reylo.yaml"), 'direct_url: "file:./app.db"\n');
+  writeFileSync(
+    join(root, "server.js"),
+    'import { migrate } from "reylo";\nconst sql = Object.assign(async () => [], { unsafe: async () => [], reserve: async () => sql, begin: async () => undefined });\ntry {\n  await migrate(sql);\n  console.log("migrate finished");\n} catch (error) {\n  console.error(error instanceof Error ? error.message : error);\n}\n',
+  );
+  mkdirSync(join(root, "node_modules"), { recursive: true });
+  if (!existsSync(join(root, "node_modules", "reylo"))) symlinkSync(ROOT, join(root, "node_modules", "reylo"));
+  const { test: matches, use } = rule();
+  return new Promise((done, fail) => {
+    webpack(
+      {
+        mode: "production",
+        context: root,
+        target: "node24",
+        entry: "./server.js",
+        output: { filename: "server.mjs", module: true, path: join(root, "dist"), clean: true },
+        resolve: { extensions: [".ts", ".js", ".mjs"] },
+        module: { rules: [{ test: matches, use }, { test: /\.ts$/, use: strip }] },
+      },
+      (error, stats) => {
+        if (error) return fail(error);
+        if (stats?.hasErrors()) return fail(new Error(stats.toString({ colors: false, errorDetails: true })));
+        done();
+      },
+    );
+  });
+}
+
+// webpack inlines `export const files = undefined`, which a project with no migrations directory gets, and evaluating `"error" in` that import then fails the production build.
+test("a production webpack build of migrate succeeds when the project has no migrations directory, and migrate still reports that", async () => {
+  const root = mkdtempSync(join(tmpdir(), "reylo-webpack-no-migrations-"));
+  try {
+    await productionBuild(root);
+    const ran = spawnSync(process.execPath, [join(root, "dist", "server.mjs")], { cwd: root, encoding: "utf8" });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.match(ran.stderr, new RegExp(`^reylo: no migrations directory in the project at ${root}: start the app in the project's directory, with its migrations beside it\\n$`));
+    mkdirSync(join(root, "reylo"));
+    await productionBuild(root);
+    const again = spawnSync(process.execPath, [join(root, "dist", "server.mjs")], { cwd: root, encoding: "utf8" });
+    assert.equal(again.status, 0, again.stderr);
+    assert.match(again.stderr, /no migrations directory in the project/);
+    writeFileSync(join(root, "reylo", "migrations"), "");
+    await productionBuild(root);
+    const refused = spawnSync(process.execPath, [join(root, "dist", "server.mjs")], { cwd: root, encoding: "utf8" });
+    assert.equal(refused.status, 0, refused.stderr);
+    assert.match(refused.stderr, /^reylo: Reylo can't read the project's migrations: /);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("rule() sends .sql files and reylo's placeholder, in the package and in a checkout, through the loader, and nothing else", () => {
