@@ -163,6 +163,39 @@ test("reylo generate typescript writes the drivers the package it is written int
   assert.equal(drivers(bare), "reylo.durableObjectDriver, reylo.syncSqliteDriver, reylo.libsqlDriver, reylo.d1Driver");
 });
 
+test("reylo generate typescript reads the database --url names instead of the project's", () => {
+  const root = project({ "src/get_user.sql": "select id, name from users where id = :id\n" }, { sqlite: SQLITE });
+  // Another database, whose users.id is text, named by a relative path from the working directory.
+  const other = new DatabaseSync(join(root, "other.db"));
+  other.exec("create table users (id text primary key, name text not null)");
+  other.close();
+  const params = (out: string) => /\n  type Params = (.*);\n/.exec(readFileSync(join(root, out), "utf8"))?.[1];
+  const own = reylo(root, ["generate", "typescript", "src/get_user.sql", "--out", "own.ts"]);
+  assert.equal(own.status, 0, own.err);
+  assert.equal(params("own.ts"), "{ id: number }");
+  for (const flag of [["--url", "file:./other.db"], ["--url=file:./other.db"]]) {
+    const r = reylo(root, ["generate", "typescript", "src/get_user.sql", "--out", "other.ts", ...flag]);
+    assert.equal(r.status, 0, r.err);
+    assert.equal(params("other.ts"), "{ id: string }", flag.join(" "));
+  }
+  // A relative path in --url is read from the working directory, not from the project's root.
+  mkdirSync(join(root, "src", "nested"));
+  const nested = new DatabaseSync(join(root, "src", "nested", "other.db"));
+  nested.exec("create table users (id text primary key, name text not null)");
+  nested.close();
+  const fromCwd = reylo(join(root, "src"), ["generate", "typescript", "get_user.sql", "--out", "nested.ts", "--url", "file:./nested/other.db"]);
+  assert.equal(fromCwd.status, 0, fromCwd.err);
+  assert.equal(params("src/nested.ts"), "{ id: string }");
+  // --url names the database even where the project names none.
+  writeFileSync(join(root, ".env"), "");
+  const noProject = reylo(root, ["generate", "typescript", "src/get_user.sql", "--out", "none.ts", "--url", "file:./other.db"]);
+  assert.equal(noProject.status, 0, noProject.err);
+  assert.equal(params("none.ts"), "{ id: string }");
+  const missing = reylo(root, ["generate", "typescript", "src/get_user.sql", "--out", "missing.ts", "--url"]);
+  assert.deepEqual(missing, { status: 2, out: "", err: "reylo generate: --url takes a value (reylo generate typescript --help)\n" });
+  assert.match(reylo(root, ["generate", "typescript", "--help"]).out, /--url <url>/);
+});
+
 test("reylo generate typescript writes nothing where a name is taken twice or reserved, a statement fails, or the file is not its own", async () => {
   const root = project(
     {

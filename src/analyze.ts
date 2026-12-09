@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { createHash } from "node:crypto";
 import { join, relative } from "node:path";
 import { anyEngine, DIAGNOSTIC, engine, reason, MissingEngine, REYLO_VERSION, Unreachable, type Analysis, type Engine, type Lexed, type Schema } from "./engine.ts";
-import { packageDir, resolveProject, sqlitePath, type Dialect, type ResolvedProject } from "./project.ts";
+import { dialectOf, packageDir, resolveProject, sqlitePath, sqliteUrlProblem, type Dialect, type ResolvedProject } from "./project.ts";
 import { NotMysql, refusedLogin } from "./connection.ts";
 import { keptError } from "./server-errors.ts";
 import { NotPrepared, openProjectDrivers, placeRefusal, projectDriverVersions, type SqliteDriver } from "./sqlite-drivers.ts";
@@ -86,8 +86,26 @@ const sessions = new Map<string, Session>();
  * The project a directory belongs to, its file read by the engine's core, and the engine of its own
  * database, or why that cannot be run.
  */
-async function openProject(dir: string, env: Record<string, string | undefined>): Promise<{ project: ResolvedProject; engine: Engine | MissingEngine }> {
-  const project = resolveProject(await anyEngine(), dir, env);
+async function openProject(dir: string, env: Record<string, string | undefined>, url?: string): Promise<{ project: ResolvedProject; engine: Engine | MissingEngine }> {
+  const any = await anyEngine();
+  const named = resolveProject(any, dir, env);
+  // A URL the caller names stands in place of the project's, whose own is then left unread, so that
+  // neither a command in `direct_url` nor a variable it names can fail; where that URL is what
+  // failed, the project's other settings are read again without it.
+  const project = url === undefined ? named : named.error ? resolveProject(any, dir, env, { urlGiven: true }) : named;
+  if (url !== undefined) {
+    project.url = url;
+    project.urlSource = "--url";
+    project.refreshUrl = undefined;
+    const dialect = dialectOf(url);
+    if (!dialect) project.error ??= `Cannot tell the database from the URL (--url): reylo reads postgres://, postgresql://, mysql://, sqlserver://, file: and sqlite: URLs, and for ClickHouse clickhouse+http:// or clickhouse+https://, the URL of its HTTP interface.`;
+    else {
+      if (dialect !== project.dialect) delete project.drivers;
+      project.dialect = dialect;
+      const unusable = dialect === "sqlite" ? sqliteUrlProblem(url) : undefined;
+      if (unusable) project.error ??= `Cannot read the SQLite URL ${url} (--url): ${unusable}.`;
+    }
+  }
   const own = await engine(project.dialect).catch((e: unknown) => (e instanceof MissingEngine ? e : new MissingEngine((e as Error).message)));
   return { project, engine: own };
 }
@@ -145,11 +163,14 @@ export class Session {
     this.#schema = undefined;
   }
 
-  /** The build steps' session for the project a file or directory belongs to: one per project (and connection) and process. */
-  static async for(from: string, env: Record<string, string | undefined> = process.env): Promise<Session> {
+  /**
+   * The build steps' session for the project a file or directory belongs to: one per project (and
+   * connection) and process. `url`, when given, is the database it reads instead of the project's.
+   */
+  static async for(from: string, env: Record<string, string | undefined> = process.env, url?: string): Promise<Session> {
     // From the package's directory, so that a message names a file as the project sees it.
     const dir = packageDir(from, env);
-    const { project, engine } = await openProject(dir, env);
+    const { project, engine } = await openProject(dir, env, url);
     // A setting the build step reads (`sqlcommenter`, `allow_nested_arrays`, `js.drivers`, and `dir`, which places the
     // cache) is part of the key, so a change to it in the project file reaches a running watch process.
     const key = JSON.stringify([project.root, project.url ?? null, project.error ?? null, project.sqlcommenter, project.allowNestedArrays, project.drivers ?? null, project.cache, engine instanceof MissingEngine ? engine.message : null]);

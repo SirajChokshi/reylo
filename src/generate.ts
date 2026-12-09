@@ -5,19 +5,19 @@
 // runs with no build step of Reylo's and type-checks on any TypeScript, with no content mapper.
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
-import { basename, dirname, extname, matchesGlob, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, matchesGlob, relative, resolve, sep } from "node:path";
 import { styleText } from "node:util";
 import { Session } from "./analyze.ts";
 import { leadingComment, statementAfter, docComment } from "./doc-comment.ts";
 import { compiledText, DEFINE, moduleDefinition, moduleImports, moduleInputOf, moduleLibraries, type ModuleInput } from "./loader.ts";
 import { moduleTypes } from "./module-types.ts";
 import { exportName, RESERVED, reyloImport, standardQuery } from "./query-module.ts";
-import { geojsonTypesProblem, libraryProblem, PROJECT_FILE } from "./project.ts";
+import { dialectOf, geojsonTypesProblem, libraryProblem, PROJECT_FILE } from "./project.ts";
 import type { Lexed } from "./engine.ts";
 import type { Library } from "./codecs.ts";
 
 export const GENERATE_TYPESCRIPT_USAGE = `Usage: reylo generate typescript <file.sql | directory | 'glob'> ...
-                                 --out <file.ts>
+                                 --out <file.ts> [--url <url>]
 
 Writes every .sql file's query into one TypeScript module, typed by the
 project's database. Each is an export named after its file in camelCase:
@@ -52,21 +52,27 @@ export async function generateTypescript(args: string[]): Promise<number> {
   }
   const inputs: string[] = [];
   let out: string | undefined;
+  let url: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--out" || arg === "-o") {
       out = args[++i];
       if (out === undefined) return usage("--out takes a file");
     } else if (arg.startsWith("--out=")) out = arg.slice("--out=".length);
+    else if (arg === "--url") {
+      url = args[++i];
+      if (url === undefined) return usage("--url takes a value");
+    } else if (arg.startsWith("--url=")) url = arg.slice("--url=".length);
     else if (arg.startsWith("-")) return usage(`unknown option ${arg}`);
     else inputs.push(arg);
   }
   if (!inputs.length) return usage("name the .sql files, the directories or a glob to read, as 'src/**/*.sql'");
   if (out === undefined) return usage("name the file to write with --out, as --out src/queries.ts");
   if (![".ts", ".mts"].includes(extname(out))) return usage(`--out names a .ts or .mts file, not ${out}`);
+  if (url === "") return usage("--url takes a value");
 
   const base = process.cwd();
-  const result = await generate(inputs, resolve(base, out), base);
+  const result = await generate(inputs, resolve(base, out), base, url === undefined ? undefined : fromWorkingDirectory(url, base));
   for (const session of Session.opened()) await session.close();
   if (!result.ok) {
     for (const line of result.errors) console.error(`${paint(["bold", "red"], "✗")} ${line}`);
@@ -88,7 +94,7 @@ export type Generated = { ok: true; path: string; changed: boolean } | { ok: fal
  * Writes the module of every `.sql` file `inputs` name, from `base`, to `out`: all of them, or
  * nothing where any file cannot be read, named or typed, with every reason, each naming its file.
  */
-export async function generate(inputs: string[], out: string, base: string): Promise<Generated> {
+export async function generate(inputs: string[], out: string, base: string, url?: string): Promise<Generated> {
   const found = gather(inputs, base);
   if (!Array.isArray(found)) return { ok: false, errors: found.errors };
   const errors: string[] = [];
@@ -107,7 +113,7 @@ export async function generate(inputs: string[], out: string, base: string): Pro
 
   const queries: Query[] = [];
   for (const [name, file] of [...named].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    const query = await queryOf(name, file, base, out);
+    const query = await queryOf(name, file, base, out, url);
     if (Array.isArray(query)) errors.push(...query);
     else queries.push(query);
   }
@@ -142,7 +148,7 @@ type Query = { text: string; types: string[]; imports: string[]; libraries: Libr
  * is written into, and of every package of its workspace, any of which may import it
  * (src/installed-drivers.ts).
  */
-async function queryOf(name: string, file: string, base: string, out: string): Promise<Query | string[]> {
+async function queryOf(name: string, file: string, base: string, out: string, url?: string): Promise<Query | string[]> {
   const where = shown(base, file);
   let sql: string;
   try {
@@ -153,7 +159,7 @@ async function queryOf(name: string, file: string, base: string, out: string): P
   let input: ModuleInput;
   let session: Session;
   try {
-    ({ input, session } = await moduleInputOf(file, sql, out, true));
+    ({ input, session } = await moduleInputOf(file, sql, out, true, url));
   } catch (e) {
     // The build's errors start with the file's absolute path.
     const message = (e as Error).message;
@@ -196,6 +202,17 @@ async function queryOf(name: string, file: string, base: string, out: string): P
   const code = (t: string) => t.replace(/"(?:[^"\\]|\\.)*"|\/\*[\s\S]*?\*\//g, (m) => (m.startsWith('"') ? m : ""));
   const geojson = project.codecs.geometry !== undefined && [types.params, types.row, types.columns ?? ""].some((t) => code(t).includes(`import("geojson")`));
   return { text, types: [types.params, types.row, types.columns ?? ""], imports, libraries: [...moduleLibraries(input)], geojson };
+}
+
+/**
+ * A `--url` as the session reads it: a relative SQLite path in it is the shell's, from the working
+ * directory, where the session reads a relative one from the project's root, as `reylo analyze`
+ * reads `--url`. An absolute path is written in its place, so the root does not move it.
+ */
+function fromWorkingDirectory(url: string, cwd: string): string {
+  if (dialectOf(url) !== "sqlite" || url.startsWith("file://") || url === ":memory:" || url === "file::memory:") return url;
+  const raw = url.replace(/^(file|sqlite):(\/\/)?/, "");
+  return isAbsolute(raw) ? url : `file:${resolve(cwd, raw)}`;
 }
 
 /** `type` indented to sit inside the namespace, its first line where it starts. */
