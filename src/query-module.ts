@@ -110,10 +110,10 @@ export function queryModuleAt(m: QueryModule): { text: string; rows: [number, nu
   const standard = standardQuery(m.columns, m.ordered);
   // The literal types go in the Query type directly rather than through the aliases, so a hover
   // shows the row's shape (`{ id: number; ... } | null`) and not `Row | null`.
-  // A statement that failed is typed `unknown`, which has no row to check a caller against, and each read of it would be an error of its own. `any` reports none while the file's error stands.
+  // A statement that failed is typed `unknown`, which has no row to check a caller against, and each read of that result would be an error of its own. Its methods return `any`, so those reads report nothing while the file's error stands, and a property the query does not have is still an error.
   const failed = m.params === "unknown" && m.row === "unknown";
   const before = failed ? `${m.doc}declare const ${name}: ` : `${m.doc}declare const ${name}: Query<${m.params}, `;
-  const query = failed ? `${before}any` : `${before}${m.row}, ${JSON.stringify(m.cardinality)}, ${JSON.stringify(m.dialect)}, ${m.queryErrorOfQuery ?? "QueryError"}>`;
+  const query = failed ? `${before}{ run(...args: any[]): Promise<any>; runSync(...args: any[]): any; try(...args: any[]): Promise<any>; trySync(...args: any[]): any; with(...args: any[]): (...args: any[]) => Promise<any>; bind(...args: any[]): any; readonly sql: string; readonly raw: string; readonly params: readonly string[]; readonly source: string | undefined; readonly dialect: string; readonly cardinality: string; readonly readOnly: boolean; readonly "~standard": any; readonly "~reylo": any }` : `${before}${m.row}, ${JSON.stringify(m.cardinality)}, ${JSON.stringify(m.dialect)}, ${m.queryErrorOfQuery ?? "QueryError"}>`;
   // The lines before the query's, and the query's with the lines after it.
   const head = [
     reyloImport(m.params, m.row, m.columns ?? ""),
