@@ -122,7 +122,8 @@ export async function generate(inputs: string[], out: string, base: string): Pro
   ].filter((problem) => problem !== undefined);
   if (problems.length) return { ok: false, errors: problems.map((problem) => `${shown(base, out)}: ${problem}`) };
 
-  const from = inputs.map((input) => shown(dirname(out), resolve(base, input))).map((p) => (p === "." ? "its own directory" : p));
+  // Paths from `base`, the directory the command ran in, so the first line names paths that work when run again from there.
+  const from = inputs.map((input) => shown(base, resolve(base, input))).map((p) => (p === "." ? "its own directory" : p));
   const text = [
     `${MARK} from ${from.join(", ")}: edit the queries and run it again, never this file.`,
     `import * as reylo from "reylo/module";`,

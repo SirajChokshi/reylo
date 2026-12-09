@@ -125,7 +125,7 @@ test("reylo generate typescript writes one module that type-checks with no conte
   assert.equal(r.status, 0, r.err);
   assert.equal(r.out, "✓ Wrote src/queries.ts\n");
   const text = readFileSync(join(root, "src", "queries.ts"), "utf8");
-  assert.match(text, /^\/\/ Written by `reylo generate typescript` from \*\*\/\*\.sql: edit the queries and run it again, never this file\.\n/);
+  assert.match(text, /^\/\/ Written by `reylo generate typescript` from src\/\*\*\/\*\.sql: edit the queries and run it again, never this file\.\n/);
   // The statement's leading comment documents its export, as it does an import's.
   assert.match(text, /\/\*\*\n \* One user, by id\.\n[\s\S]*\*\/\nexport const getUser = reylo\.defineSqliteQuery\(\{\n  sql: /);
   assert.match(text, /\nexport declare namespace getUser \{\n  type Params = \{ id: number \};\n  type Row = \{ id: number; name: string; bio: string \| null \};\n/);
@@ -161,6 +161,25 @@ test("reylo generate typescript writes the drivers the package it is written int
   // A package.json that names a driver narrows it as a bundle's does.
   writeFileSync(join(bare, "package.json"), JSON.stringify({ type: "module", dependencies: { "@libsql/client": "*" } }));
   assert.equal(drivers(bare), "reylo.durableObjectDriver, reylo.syncSqliteDriver, reylo.libsqlDriver, reylo.d1Driver");
+});
+
+test("reylo generate typescript names paths in its header that generate again from the project root", () => {
+  const root = project(
+    {
+      "src/queries/get_user.sql": "select id, name from users where id = :id\n",
+      "src/queries/list_users.sql": "select id, name from users order by id\n",
+    },
+    { sqlite: SQLITE },
+  );
+  const written = reylo(root, ["generate", "typescript", "src/queries/*.sql", "--out", "src/queries.ts"]);
+  assert.equal(written.status, 0, written.err);
+  const header = readFileSync(join(root, "src", "queries.ts"), "utf8").split("\n", 1)[0]!;
+  assert.equal(header, "// Written by `reylo generate typescript` from src/queries/*.sql: edit the queries and run it again, never this file.");
+  const named = /^\/\/ Written by `reylo generate typescript` from (.+): edit the queries and run it again, never this file\.$/.exec(header);
+  assert.ok(named?.[1]);
+  const again = reylo(root, ["generate", "typescript", named[1], "--out", "src/queries.ts"]);
+  assert.equal(again.status, 0, again.err);
+  assert.equal(again.out, "» No change to src/queries.ts\n");
 });
 
 test("reylo generate typescript writes nothing where a name is taken twice or reserved, a statement fails, or the file is not its own", async () => {
