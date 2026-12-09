@@ -13126,7 +13126,6 @@ async fn a_migration_that_drops_the_history_is_rolled_back() {
     let reylo_migrate::lock::State::Lock(before) = reylo_migrate::lock::read(&p.dir.join(reylo_migrate::lock::LOCK)) else { panic!("{}", lock_text(&p)) };
     let entries = reylo_migrate::lock::chain(texts.iter().map(|(n, t)| (n.as_str(), t.as_str())));
     let schema = Some(reylo_migrate::lock::schema_sum(&entries.last().unwrap().sum, &std::fs::read_to_string(p.dir.join("schema.sql")).unwrap()));
-    let _ = before.schema;
     reylo_migrate::lock::write(&p.dir.join(reylo_migrate::lock::LOCK), &reylo_migrate::lock::Lock { schema, schemas: before.schemas, entries }).unwrap();
     p.url = prod.url.clone();
     p.output();
