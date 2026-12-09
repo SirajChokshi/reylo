@@ -210,7 +210,13 @@ pub fn analyze(sql: &str, host: &Host, marked: &[String]) -> Lazy<Analysis> {
             }
         })
         .collect();
-    let nullable: std::collections::HashSet<String> = all.iter().enumerate().flat_map(|(i, s)| crate::params::nullable(s, &rewritten.order, columns_written.get(i))).chain(marked.iter().cloned()).collect();
+    let nullable: std::collections::HashSet<String> = all
+        .iter()
+        .enumerate()
+        .flat_map(|(i, s)| crate::params::nullable(s, &rewritten.order, columns_written.get(i)))
+        .chain(crate::params::nullable_through_variables(&all, &rewritten.order))
+        .chain(marked.iter().cloned())
+        .collect();
     let params: Vec<Param> = lexed
         .params
         .iter()
