@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -36,10 +36,8 @@ function reylo(root: string, ...args: string[]) {
 /** Adds `migrations` to the project, applied to its development database and locked. */
 function add(root: string, ...migrations: Migration[]) {
   for (const m of migrations) writeFileSync(join(root, "reylo", "migrations", m.name), m.sql);
-  // `dev` writes the lock again once there is one; the first is written from the database's history.
-  const locked = existsSync(join(root, "reylo", "reylo.lock"));
+  // `dev` writes the lock, the first one included.
   reylo(root, "migrate", "dev");
-  if (!locked) reylo(root, "migrate", "lock");
 }
 
 /** A project of SQLite migrations, with Turso's engine in its install for a migration only it runs. */

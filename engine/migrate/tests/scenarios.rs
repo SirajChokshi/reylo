@@ -597,6 +597,7 @@ for_each_dialect!(
     migrate_lock_refuses_a_lock_that_exists,
     status_refuses_a_lock_with_no_checksum_of_schema_sql,
     dev_relocks_an_edited_locked_migration_where_every_pair_agreed,
+    dev_writes_the_lock_on_a_project_that_has_none,
     without_a_lock_a_late_migration_runs_where_both_orders_agree,
     without_a_lock_a_late_migration_moves_past_migrations_ahead_of_the_clock,
     without_a_lock_a_late_migration_is_never_moved_onto_a_migration_a_run_started,
@@ -850,13 +851,52 @@ async fn dev_relocks_an_edited_locked_migration_where_every_pair_agreed(mut p: P
     assert_eq!(p.status().await, 0, "{}", p.peek());
 }
 
+/// A project with no lock whose database has run nothing is new, not lock-free: `dev` writes its
+/// lock, and writes it again from then on. Deleted after that, the lock stays off, as lock-free
+/// mode has it, until `reylo migrate lock` writes it.
+async fn dev_writes_the_lock_on_a_project_that_has_none(mut p: P) {
+    let int = p.t.int;
+    p.strict = true;
+    p.schema(&format!("create table a (id {int});"));
+    p.file("20261027100000_a.sql", &format!("create table a (id {int});"));
+    assert_eq!(p.dev().await, 0, "{}", p.peek());
+    assert_has!(p.output(), r"✓ 20261027100000_a\.sql +applied[\s\S]*✓ Wrote \S*reylo\.lock");
+    assert_eq!(p.locked(), ["20261027100000_a.sql"]);
+    assert_eq!(p.status().await, 0, "{}", p.peek());
+    assert_has!(p.output(), r"✓ The migration files match \S*reylo\.lock\n✓ The migrations match \S*schema\.sql$");
+    // The next migration is locked as it runs.
+    p.schema(&format!("create table a (id {int}); create table b (id {int});"));
+    p.file("20261027110000_b.sql", &format!("create table b (id {int});"));
+    p.output();
+    assert_eq!(p.dev().await, 0, "{}", p.peek());
+    assert_has!(p.output(), r"✓ Wrote \S*reylo\.lock");
+    assert_eq!(p.locked(), ["20261027100000_a.sql", "20261027110000_b.sql"]);
+    assert_eq!(p.status().await, 0, "{}", p.peek());
+    p.output();
+    // Deleted, the lock stays deleted while dev runs the next migration, and status says so.
+    std::fs::remove_file(p.dir.join(reylo_migrate::lock::LOCK)).unwrap();
+    p.schema(&format!("create table a (id {int}); create table b (id {int}); create table c (id {int});"));
+    p.file("20261027120000_c.sql", &format!("create table c (id {int});"));
+    assert_eq!(p.dev().await, 0, "{}", p.peek());
+    assert!(!p.dir.join(reylo_migrate::lock::LOCK).exists(), "dev keeps a deleted lock deleted");
+    assert_eq!(p.status().await, 0, "{}", p.peek());
+    assert_has!(p.output(), r"» With no lock, migrations run in filename order\n  To write one:\n    reylo migrate lock");
+    // A reset of that database leaves it without one too.
+    assert_eq!(p.run(async |o, log| reylo_migrate::db_reset(o, false, log).await).await, 0, "{}", p.peek());
+    assert!(!p.dir.join(reylo_migrate::lock::LOCK).exists(), "a reset keeps a deleted lock deleted");
+    assert_eq!(p.run(async |o, log| reylo_migrate::lock_from_history(o, log).await).await, 0, "{}", p.peek());
+    assert_eq!(p.locked(), ["20261027100000_a.sql", "20261027110000_b.sql", "20261027120000_c.sql"]);
+}
+
 async fn without_a_lock_a_late_migration_runs_where_both_orders_agree(mut p: P) {
     let int = p.t.int;
     p.strict = true;
     p.file("20261027100000_a.sql", &format!("create table a (id {int});"));
     p.file("20261027120000_c.sql", &format!("create table c (id {int});"));
     assert_eq!(p.dev().await, 0, "{}", p.peek());
-    assert!(!p.dir.join(reylo_migrate::lock::LOCK).exists(), "dev writes no lock where there is none");
+    // Lock-free from here, as a project whose lock was deleted.
+    std::fs::remove_file(p.dir.join(reylo_migrate::lock::LOCK)).unwrap();
+    assert!(!p.dir.join(reylo_migrate::lock::LOCK).exists());
     assert_eq!(p.status().await, 0, "{}", p.peek());
     assert_has!(p.output(), r"» With no lock, migrations run in filename order\n  To write one:\n    reylo migrate lock");
     let other = P::new(p.d).await.unwrap();
@@ -902,6 +942,7 @@ async fn without_a_lock_a_late_migration_moves_past_migrations_ahead_of_the_cloc
     p.file("20990101000000_a.sql", &format!("create table a (id {int});"));
     p.file("20990101020000_d.sql", &format!("alter table a add column x {int};"));
     assert_eq!(p.dev().await, 0, "{}", p.peek());
+    std::fs::remove_file(p.dir.join(reylo_migrate::lock::LOCK)).unwrap();
     // A late migration, and a pending one after it that needs it.
     p.file("20990101010000_e.sql", "create table e as select * from a;");
     p.file("20990101030000_f.sql", &format!("alter table e add column y {int};"));
@@ -923,6 +964,7 @@ async fn without_a_lock_a_late_migration_is_never_moved_onto_a_migration_a_run_s
     p.file("20990101000000_a.sql", &format!("create table a (id {int});"));
     p.file("20990101020000_d.sql", &format!("alter table a add column x {int};"));
     assert_eq!(p.dev().await, 0, "{}", p.peek());
+    std::fs::remove_file(p.dir.join(reylo_migrate::lock::LOCK)).unwrap();
     // A run cut off with its row marked started, its change in place, in the one slot after d.
     let g = format!("create table g (id {int});");
     p.file("20990101020001_e.sql", &g);
@@ -942,6 +984,7 @@ async fn without_a_lock_a_late_migration_is_not_moved_past_what_needs_it_or_what
     p.file("20990101000000_a.sql", &format!("create table a (id {int});"));
     p.file("20990101020000_d.sql", &format!("alter table a add column x {int};"));
     assert_eq!(p.dev().await, 0, "{}", p.peek());
+    std::fs::remove_file(p.dir.join(reylo_migrate::lock::LOCK)).unwrap();
     // A run cut off after its change landed, and a pending migration before it that needs the late one.
     let g = format!("create table g (id {int});");
     p.file("20990101040000_g.sql", &g);

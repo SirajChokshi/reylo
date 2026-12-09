@@ -10103,11 +10103,17 @@ async fn reset_on(db: &mut Db, server: &mut Server, opts: &Options, log: Log<'_>
     // tables again, each with its sequence.
     let turso = crate::catalog::holds_turso_tables(db).await?;
     // Held across both, so that no run starts on the database emptied, before its migrations run again.
+    // A project that ran its migrations with no lock stays without one: emptied, it looks new.
+    let keep_free = lock_free(opts) && read_history(db).await?.iter().any(|r| r.applied);
     let rebuilt = with_lock!(db, opts, log, |_held| async {
-        match emptied(db, server, opts, log).await? {
-            0 => dev_locked(db, server, opts, "", log).await,
-            code => Ok(code),
+        let code = match emptied(db, server, opts, log).await? {
+            0 => dev_locked(db, server, opts, "", log).await?,
+            code => code,
+        };
+        if keep_free {
+            let _ = std::fs::remove_file(&opts.lock);
         }
+        Ok(code)
     });
     match rebuilt? {
         0 => {}
@@ -14001,6 +14007,8 @@ async fn dev_locked(db: &mut Db, server: &mut Server, opts: &Options, heading: &
         db.exec(&format!("delete from {history} where applied_at is null")).await?;
     }
     let applied: Vec<&HistoryRow> = history.iter().filter(|r| r.applied).collect();
+    // A project with no lock and nothing run yet is new, not lock-free: dev writes its first lock.
+    let first_lock = lock_free(opts) && applied.is_empty();
     // The history as far as it agrees with the files: each row's file there, where the lock puts it,
     // with the text it ran.
     let agree = if lock_free(opts) {
@@ -14032,10 +14040,12 @@ async fn dev_locked(db: &mut Db, server: &mut Server, opts: &Options, heading: &
                         let had = l.names();
                         ran.len() > had.len() && ran.starts_with(&had)
                     }
+                    // A first lock lists what ran, as a lock a draft's failure adds to does.
+                    lock::State::Missing => first_lock && read_history(db).await?.iter().any(|r| r.applied),
                     _ => false,
                 };
             if code == 0 || adds {
-                relock(&mut shadows, db, opts, &files, schema_sql.as_deref(), &notes, code == 0, log).await?;
+                relock(&mut shadows, db, opts, &files, schema_sql.as_deref(), &notes, code == 0, first_lock, log).await?;
             }
             if code == 0 {
                 replayed_fingerprint(&mut shadows, db, &files).await?;
@@ -14147,10 +14157,11 @@ fn dev_lock_notes(opts: &Options, files: &[Migration], history: &[HistoryRow]) -
 }
 
 /// Writes the lock after `dev`: what the database applied, in the order it
-/// did, chained; and schema.sql's checksum where the migrations reach it.
+/// did, chained; and schema.sql's checksum where the migrations reach it. `first_lock`: the project
+/// had no lock and this database had run nothing, so the lock is written rather than left out.
 #[allow(clippy::too_many_arguments)]
 #[cfg(feature = "cli")]
-async fn relock(shadows: &mut Shadows<'_>, db: &mut Db, opts: &Options, files: &[Migration], schema_sql: Option<&str>, notes: &[String], whole: bool, log: Log<'_>) -> Result<(), Error> {
+async fn relock(shadows: &mut Shadows<'_>, db: &mut Db, opts: &Options, files: &[Migration], schema_sql: Option<&str>, notes: &[String], whole: bool, first_lock: bool, log: Log<'_>) -> Result<(), Error> {
     let (next, reach) = locked(shadows, db, opts, files, schema_sql).await?;
     let schema = opts.schema_shown();
     // What schema.sql is against the migrations, after a run that finished.
@@ -14163,8 +14174,9 @@ async fn relock(shadows: &mut Shadows<'_>, db: &mut Db, opts: &Options, files: &
         Some(Reach::SchemaFails(e)) => log(&format!("{} Failed to run {schema} on an empty database: {}", paint("yellow", "!"), e.lines().next().unwrap_or_default())),
         Some(Reach::Same) | None => {}
     }
-    // A project with no lock keeps none: reylo migrate lock writes one.
-    if lock_free(opts) {
+    // A project that ran its migrations with no lock keeps none: reylo migrate lock writes one.
+    // One that had run nothing gets its first lock here, as the migrations apply.
+    if lock_free(opts) && !first_lock {
         return Ok(());
     }
     if let Some(next) = next {
