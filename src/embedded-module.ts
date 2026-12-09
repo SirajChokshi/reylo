@@ -43,7 +43,10 @@ export function schemaChecksum(last: string, sql: string): string {
   return digest(["schema\n", last, "\n", canonical(sql.replace(/\r\n/g, "\n"))]);
 }
 
-/** The version of the lock's format this reads, and older (`VERSION` in engine/migrate/src/lock.rs). */
+/**
+ * The newest version of the lock's format this reads (`READS` in engine/migrate/src/lock.rs). 0.11.0
+ * wrote version 2, which differs from 1 only by a `schemas:` line this passes over.
+ */
 const LOCK_VERSION = 2;
 
 /** A lock's entry: a migration's name and its checksum. */
