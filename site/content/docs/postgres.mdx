@@ -66,6 +66,30 @@ Reylo types each query from Postgres's own analysis of it.
 
 Reylo sends each query to your live database [prepared](https://www.postgresql.org/docs/current/sql-prepare.html) to read Postgres's parameter and column types. It then reads constraints, keys and nullability from the catalog. If a later migration retypes a column, Reylo warns at run time and flags it on [`reylo:query`](/docs/typescript#schema-drift).
 
+## Search path [#search-path]
+
+Reylo resolves an unqualified name on the search path of the connection it opens for analysis.
+
+That connection uses the database's search path, or the role's. Set `search_path` on the URL with `options` when analysis should use another schema:
+
+```sh title=".env"
+DATABASE_URL=postgres://localhost:5432/app?options=-c%20search_path%3Dtenant,public
+```
+
+Set it on the database when every connection should use that path:
+
+```sql
+alter database app set search_path = tenant, public;
+```
+
+Set it on the role when that role's connections should use it:
+
+```sql
+alter role app set search_path = tenant, public;
+```
+
+A client can set the search path on the connection a query runs on. Knex `searchPath` does that. Analysis still uses the path of the connection it opens, so set that path to the same schema.
+
 ## Data types
 
 Each Postgres type has one TypeScript type<Rust> and one Rust type</Rust>.
