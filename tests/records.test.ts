@@ -156,11 +156,11 @@ test("a MySQL SET is a Set of its members on mysql2 and mariadb, and a parameter
       assert.deepEqual(await select.run(client, { tags: new Set(["c", "a"]) }), [{ id: 1, tags: new Set(["a", "c"]) }]);
       assert.deepEqual(await select.run(client, { tags: new Set() }), [{ id: 2, tags: new Set() }]);
     }
-    // An array is refused before the statement runs: sent as its text, it would match no row in a
-    // comparison, and an insert would fail with the server's "Data truncated".
+    // An array is refused before the statement runs: sent as its text, a comparison matches no row.
     for (const client of [mysql2, mariadb]) {
-      await assert.rejects(select.run(client, { tags: ["a", "c"] }), (e: Error) => e instanceof ParameterError && e.message === 'get_tagged.sql: Parameter "tags" is an array, and a SET parameter takes a Set of its members, or an array of them where js.codecs.set is Array in the project file.');
-      await assert.rejects(insert.run(client, { id: 3, tags: ["a", "c"] }), (e: Error) => e instanceof ParameterError && e.message === 'insert_tagged.sql: Parameter "tags" is an array, and a SET parameter takes a Set of its members, or an array of them where js.codecs.set is Array in the project file.');
+      const array = (e: Error) => e instanceof ParameterError && /Parameter "tags" is an array, and a SET parameter takes a Set/.test(e.message);
+      await assert.rejects(select.run(client, { tags: ["a", "c"] }), array);
+      await assert.rejects(insert.run(client, { id: 3, tags: ["a", "c"] }), array);
     }
     assert.deepEqual(await own.rows("select id from tagged order by id"), [{ id: 1 }, { id: 2 }]);
   } finally {

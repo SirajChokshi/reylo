@@ -944,13 +944,11 @@ function mysqlDecoder(name: string, kind: Kind, delim: string | undefined): (v: 
 // left to themselves sent an array as the text "1,2,3" (mysql2's execute() before 3.24) or expanded
 // it into a list of values (mysql2's query(), mariadb).
 function mysqlValue(type: EngineType, _kind: Kind, v: unknown, name: string): unknown {
-  if (type.kind === "array" && isMysqlSet(type)) {
-    // An array is here only where js.codecs.set is not Array, since that codec writes it as the Set first (src/codecs.ts).
-    if (Array.isArray(v)) throw new ParameterError(`Parameter "${name}" is an array, and a SET parameter takes a Set of its members, or an array of them where js.codecs.set is Array in the project file.`);
-    if (v instanceof Set) {
-      const labels = type.element.type.kind === "enum" ? type.element.type.values.map((l) => l.value) : undefined;
-      return (labels === undefined ? [...v] : [...v].sort((a, b) => labels.indexOf(a as string) - labels.indexOf(b as string))).join(",");
-    }
+  // An array reaches a SET only where js.codecs.set is not Array: that codec writes the array as the Set first.
+  if (type.kind === "array" && isMysqlSet(type) && Array.isArray(v)) throw new ParameterError(`Parameter "${name}" is an array, and a SET parameter takes a Set of its members, or an array of them where js.codecs.set is Array in the project file.`);
+  if (type.kind === "array" && isMysqlSet(type) && v instanceof Set) {
+    const labels = type.element.type.kind === "enum" ? type.element.type.values.map((l) => l.value) : undefined;
+    return (labels === undefined ? [...v] : [...v].sort((a, b) => labels.indexOf(a as string) - labels.indexOf(b as string))).join(",");
   }
   return type.kind === "array" && bareName(type) === "vector" && Array.isArray(v) ? vectorParameter(v, name, "a VECTOR") : v;
 }
