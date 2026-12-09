@@ -230,7 +230,7 @@ test("mysql and sqlite: each value as a driver binds it, and decode takes every 
     params: ["ok"],
     text: "select id, ok from t where ok = ?",
     order: ["ok"],
-    inputs: { ok: { type: { kind: "integer", bits: 8, label: "tinyint(1)" } } },
+    inputs: { ok: { type: { kind: "integer", bits: 8, label: "tinyint(1)" }, kind: "bool" } },
     columns: [
       ["id", "int8"],
       ["ok", "bool"],

@@ -12,6 +12,7 @@
 import { readingRetyped, retypedOf } from "./trace.ts";
 import type { QueryError } from "./query-error.ts";
 import { given, isLevel, ParameterError, stale, type numbersInJson, type withinDimensions, type writeJson, rowMasks, vectorText, type Columns, type JsonNumbers, type Kind } from "./values.ts";
+import { checkInteger } from "./value-checks.ts";
 import { schemaOf, type EngineType } from "./engine-type.ts";
 import { withSqlcommenter } from "./sqlcommenter.ts";
 import type { JsonSchema } from "./engine-type.ts";
@@ -1059,6 +1060,7 @@ function checkValue(query: QueryModule, kind: Kind | undefined, type: EngineType
   const checks = query.valueChecks;
   if (kind !== undefined && TIME.test(kind)) (checks?.time ?? needs(query, "timeCheck"))(kind, name, v);
   if (kind !== undefined && BYTES.test(kind)) (checks?.binary ?? needs(query, "binaryCheck"))(kind, name, v);
+  if (kind !== undefined) checkInteger(kind, name, v, query.dialect);
   if (typeof v === "number" && !Number.isFinite(v) && query.dialect !== "clickhouse") {
     if (checks?.nonFinite) checks.nonFinite(type, name, v, query.dialect);
     else if (query.dialect !== "postgres" || type?.kind === "float" || type?.kind === "decimal") needs(query, "nonFiniteCheck");

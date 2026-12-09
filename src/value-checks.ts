@@ -78,6 +78,46 @@ export function checkNonFinite(type: EngineType | undefined, name: string, v: un
   if (!(Number.isNaN(v) ? type.nan : type.infinity)) throw new ParameterError(`Parameter "${name}" is ${v}, which its type${type.kind === "decimal" ? ", a numeric with a precision," : ""} holds no value for.`);
 }
 
+// An integer parameter takes a whole number, and a 64-bit one a BigInt too, or a string of digits
+// outside SQLite, as its type says. Left to the driver or the server, another value is read as some
+// integer, and the statement matches or stores a value nobody passed: SQLite reads the text '1' as
+// 1, `true` as 1, and a number past 2^53 - 1 is already rounded to another integer. A kind that may
+// also be a float, text or a BLOB, as a SQLite NUMERIC's, takes the value the database reads it as.
+function takesOther(part: string): boolean {
+  return part === "float" || part === "text" || part === "bytes" || part === "unknown" || part.startsWith("(") || part.startsWith("{");
+}
+
+function holdsInteger(kind: Kind): boolean {
+  return kind.replace(/\[\]/g, "").split("|").some((p) => p === "int" || p === "int8");
+}
+
+export function checkInteger(kind: Kind, name: string, v: unknown, dialect: Dialect): void {
+  if (v == null || !holdsInteger(kind)) return;
+  if (kind.endsWith("[]")) {
+    if (!Array.isArray(v)) return;
+    const inner = kind.slice(0, -2);
+    // A nested array is another level of the same array, which Postgres stores at any depth.
+    for (const e of v) checkInteger(Array.isArray(e) && !inner.endsWith("[]") ? kind : inner, name, e, dialect);
+    return;
+  }
+  const parts = kind.split("|");
+  if (parts.some(takesOther)) return;
+  const wide = parts.includes("int8");
+  const digits = wide && dialect !== "sqlite";
+  const takes = wide ? (digits ? "a whole number, a bigint, or a string of digits" : "a whole number or a bigint") : "a whole number";
+  const fail = (why: string): never => {
+    throw new ParameterError(`Parameter "${name}" is an integer, which takes ${takes}; got ${describe(v)}${why}.`);
+  };
+  if (typeof v === "bigint") return;
+  if (typeof v === "number") {
+    if (!Number.isInteger(v)) fail(", which is not a whole number");
+    if (!Number.isSafeInteger(v)) fail(", which is past 2^53 - 1, where a number stops being exact: pass it as a bigint");
+    return;
+  }
+  if (digits && typeof v === "string" && /^[+-]?\d+$/.test(v.trim())) return;
+  fail("");
+}
+
 /** The checks a module passes, each where a parameter of its statement needs it. */
 export type ValueChecks = { readonly time?: typeof checkTime; readonly binary?: typeof checkBinary; readonly nonFinite?: typeof checkNonFinite };
 

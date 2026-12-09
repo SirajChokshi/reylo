@@ -112,7 +112,7 @@ test("reylo generate typescript writes one module that type-checks with no conte
         `const users: listUsers.Row[] = await listUsers.run(db);`,
         `const params: getUser.Params = { id: 1 };`,
         `// @ts-expect-error id is a number`,
-        `getUser.runSync(db, { id: "1" });`,
+        `try { getUser.runSync(db, { id: "1" }); } catch {}`,
         `// @ts-expect-error a column the statement does not return`,
         `users[0]?.bio;`,
         `console.log(JSON.stringify({ user, users, params, source: getUser.source }));`,

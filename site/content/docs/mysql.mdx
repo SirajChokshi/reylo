@@ -464,6 +464,8 @@ A parameter accepts the same values `.run()` returns for its type. You can pass 
 | `BINARY`, `VARBINARY`, `BLOB` | `Uint8Array` |
 | `VECTOR` | `number[]` |
 
+An integer parameter takes a whole number, and a `BIGINT` one takes a `bigint` or a string of digits too. `.run()` refuses any other value. It refuses a number past 2^53 - 1 as well, which JavaScript has already rounded.
+
 How each type comes back:
 
 <Rules>

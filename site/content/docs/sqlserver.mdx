@@ -223,6 +223,8 @@ A parameter accepts the same values `.run()` returns for its type. It's bound as
 | `binary`, `varbinary` | `Uint8Array` |
 | `uniqueidentifier`, `date`, `time`, `datetime2`, `datetimeoffset` | `string` |
 
+An integer parameter takes a whole number, and a `bigint` one takes a `bigint` or a string of digits too. `.run()` refuses any other value. It refuses a number past 2^53 - 1 as well, which JavaScript has already rounded.
+
 ### Casts
 
 Cast a parameter whose type SQL Server can't deduce, as in a `select` list:
