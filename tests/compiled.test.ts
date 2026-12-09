@@ -386,6 +386,20 @@ function tscProject(setup: string, files: Record<string, string>) {
   return { db, tsc };
 }
 
+test("SQLite: a failed query's type reports no error of its own, and a successful query's type errors stay", () => {
+  const files = {
+    "get_user.sql": "select id, nmae from users where id = :id\n",
+    "list_users.sql": "select id, name from users order by id\n",
+    "main.ts": `import getUser from "./get_user.sql";\nimport listUsers from "./list_users.sql";\ndeclare const db: never;\nconst user = getUser.runSync(db, { id: 1 });\nexport const missing = user.name;\nconst users = listUsers.runSync(db);\nexport const bad: number = users[0]!.name;\nexport const absent = users[0]!.nope;\n`,
+  };
+  const { tsc } = tscProject("create table users (id integer primary key, name text not null)", files);
+  assert.deepEqual(tsc(), [
+    "get_user.sql(1,12): error reylo6: no such column: nmae",
+    "main.ts(7,14): error TS2322: Type 'string' is not assignable to type 'number'.",
+    "main.ts(8,33): error TS2339: Property 'nope' does not exist on type '{ id: number; name: string; }'.",
+  ]);
+});
+
 test("SQLite: an error in a .sql file leaves the project's type errors in tsc's output", () => {
   const files = {
     "get_user.sql": "select id, nope from users where id = :id\n",
