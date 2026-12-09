@@ -240,12 +240,22 @@ async function isQueryFile(file: string): Promise<boolean> {
     const outcome = await (await Session.for(dirname(file))).analyze(sql);
     if (!outcome.ok) return true;
     const { analysis } = outcome;
-    // Code 10 is the refusal of a file that holds several statements.
+    // Code 10 is the refusal of a file that holds several statements. A command is kind `other`.
+    // A refused statement has no kind: a query stays so generate reports its error, and a command is left out.
     if (analysis.diagnostics.some((d) => d.code === 10) || analysis.kind === "other") return false;
-    return !analysis.diagnostics.some((d) => d.message.includes("leave it out of the type check"));
+    if (analysis.kind !== undefined || analysis.diagnostics.length === 0) return true;
+    return queryStatement(sql);
   } catch {
     return true;
   }
+}
+
+/** Whether `sql` starts as a query, by the statement kinds the analysis reads as one. */
+function queryStatement(sql: string): boolean {
+  const text = sql.replace(/^(?:\s+|\/\*[\s\S]*?\*\/|--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$))*/, "");
+  if (text.startsWith("(")) return true;
+  const word = /^[A-Za-z]+/.exec(text)?.[0]?.toLowerCase();
+  return word !== undefined && ["select", "with", "table", "values", "insert", "replace", "update", "delete", "merge"].includes(word);
 }
 
 /** The `.sql` files a path names, and those a directory's search left out because git ignores them, which a message saying none was found names. */

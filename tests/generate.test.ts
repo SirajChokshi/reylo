@@ -274,6 +274,9 @@ test("a directory's generate writes the queries and leaves out migrations, schem
   assert.equal(existsSync(join(root, "src", "setup.ts")), false);
   const only = project({ "setup.sql": "create table users (id integer primary key);\n", "reylo/schema.sql": "create table users (id integer primary key);\n" }, { sqlite: SQLITE });
   assert.deepEqual(await generate(["."], join(only, "all.ts"), only), { ok: false, errors: ["no query .sql file under ."] });
+  const broken = project({ "setup.sql": "select missing from users\n", "src/get_user.sql": "select id from users where id = :id\n" }, { sqlite: SQLITE });
+  assert.deepEqual(await generate(["."], join(broken, "all.ts"), broken), { ok: false, errors: ["setup.sql:1:8: no such column: missing"] });
+  assert.equal(existsSync(join(broken, "all.ts")), false);
   await closeSessions();
 });
 
