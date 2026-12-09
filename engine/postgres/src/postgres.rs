@@ -2765,7 +2765,7 @@ impl<'a> Engine<'a> {
                 // A bare name read as an alias's row is the row where the describe names it so,
                 // whatever else degrades the column's provenance ([`DescribedColumn::own_row`]).
                 let read_whole = col.table != 0 && col.attnum == 0 && registry.get(col.oid).and_then(|t| t.relid) == Some(col.table);
-                DescribedColumn { name: col.name.clone(), type_oid: col.oid, typmod: col.typmod, type_name: registry.name(col.oid), nullable, nullable_items: None, distinct_items: false, nested: None, values: None, document, non_finite: Default::default(), facts: Default::default(), whole_row, own_row: read_whole }
+                DescribedColumn { name: col.name.clone(), type_oid: col.oid, typmod: col.typmod, type_name: registry.name(col.oid), nullable, nullable_items: None, distinct_items: false, nested: None, innermost_items: None, values: None, document, non_finite: Default::default(), facts: Default::default(), whole_row, own_row: read_whole }
             })
             .collect();
         let columns = columns
@@ -3167,7 +3167,7 @@ impl<'a> Engine<'a> {
         let plan = infer::plan(sql, Dialect::Postgres, trust, &columns);
         // Per column: whether it is non-null, and what the statement says of an array's elements.
         let mut reads: Vec<Option<infer::JsonRead>> = Vec::new();
-        let facts: Vec<Option<(bool, Option<bool>, Option<infer::Nesting>)>> = match &plan.set_op {
+        let facts: Vec<Option<(bool, Option<bool>, Option<infer::Nesting>, Option<bool>)>> = match &plan.set_op {
             Some(set) => {
                 let left = self.probe(&set.left, trust);
                 let right = self.probe(&set.right, trust);
@@ -3189,13 +3189,26 @@ impl<'a> Engine<'a> {
                     },
                     infer::SetKind::Except => l.nullable_items,
                 });
+                let innermost = left.columns.iter().zip(&right.columns).map(|(l, r)| match set.kind {
+                    infer::SetKind::Union => match (l.innermost_items, r.innermost_items) {
+                        (Some(true), _) | (_, Some(true)) => Some(true),
+                        (Some(false), Some(false)) => Some(false),
+                        _ => None,
+                    },
+                    infer::SetKind::Intersect => match (l.innermost_items, r.innermost_items) {
+                        (Some(false), _) | (_, Some(false)) => Some(false),
+                        (Some(true), _) | (_, Some(true)) => Some(true),
+                        _ => None,
+                    },
+                    infer::SetKind::Except => l.innermost_items,
+                });
                 // An arm's nesting holds where both arms' agree, and an EXCEPT's is its left arm's.
                 let nested = left.columns.iter().zip(&right.columns).map(|(l, r)| match set.kind {
                     infer::SetKind::Except => l.nested,
                     _ if l.nested == r.nested => l.nested,
                     _ => None,
                 });
-                facts.into_iter().zip(items).zip(nested).map(|((f, items), nested)| Some((f.non_null, items, nested))).collect()
+                facts.into_iter().zip(items).zip(nested).zip(innermost).map(|(((f, items), nested), innermost)| Some((f.non_null, items, nested, innermost))).collect()
             }
             None => {
                 let claims = plan.claims(described.columns.len());
@@ -3225,7 +3238,7 @@ impl<'a> Engine<'a> {
                 // Elements nest only where their type is read: one not read says nothing.
                 let surely_array = |o: u32| registry.get(registry.resolve_domain(o)).map(|t| t.kind == crate::pgtypes::TypeKind::Array);
                 reads = claims.iter().map(|claim| claim.and_then(|e| infer::json_read(e, leaves.as_deref()))).collect();
-                claims.iter().map(|claim| claim.map(|e| (infer::resolve(e, leaves.as_deref()).non_null, infer::items_nullable(e, leaves.as_deref(), &is_array), infer::nesting(e, leaves.as_deref(), &surely_array)))).collect()
+                claims.iter().map(|claim| claim.map(|e| (infer::resolve(e, leaves.as_deref()).non_null, infer::items_nullable(e, leaves.as_deref(), &is_array), infer::nesting(e, leaves.as_deref(), &surely_array), infer::collected_items(e, leaves.as_deref(), &is_array)))).collect()
             }
         };
         if facts.len() != described.columns.len() {
@@ -3241,12 +3254,13 @@ impl<'a> Engine<'a> {
             })
         };
         for (col, fact) in described.columns.iter_mut().zip(facts) {
-            if let Some((non_null, items, nested)) = fact {
+            if let Some((non_null, items, nested, innermost)) = fact {
                 if non_null {
                     col.nullable = false;
                 }
                 col.nullable_items = items;
                 col.nested = nested.filter(|_| !of_array_domains(col.type_oid));
+                col.innermost_items = innermost.filter(|_| col.nested.is_some_and(|n| n.element.is_some()));
             }
         }
         drop(registry);
@@ -4755,7 +4769,7 @@ pub fn nest(col: &DescribedColumn, registry: &crate::pgtypes::TypeRegistry) -> T
             let base = |oid: u32| registry.get(registry.resolve_domain(oid)).and_then(|t| t.elem);
             let element = element.map(|oid| if base(oid) == base(col.type_oid) { oid } else { col.type_oid });
             let mut inner = match element {
-                Some(oid) => named(TyKind::Array(level(registry.render_typmod(oid, col.typmod)))),
+                Some(oid) => named(TyKind::Array(level(with_items(registry.render_typmod(oid, col.typmod), col.innermost_items)))),
                 None => with_items(named(TyKind::Array(array)), col.nullable_items),
             };
             for _ in 0..rows {

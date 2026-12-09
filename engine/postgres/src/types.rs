@@ -28,6 +28,11 @@ pub struct DescribedColumn {
     /// adds over the type the describe reports ([`crate::infer::Nesting`]); `None` for every other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nested: Option<crate::infer::Nesting>,
+    /// For an array of arrays the statement builds, whether an element of the arrays it collects
+    /// may be NULL, where that is known of every one of them (`array_agg(tags)` of a column a
+    /// CHECK keeps every element of non-null); `None` where it is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub innermost_items: Option<bool>,
     /// For a bare read of a string column a CHECK keeps to a list (`status IN ('active',
     /// 'banned')`), those strings: its values are a union of literals, as an enum's labels are.
     #[serde(default, skip_serializing_if = "Option::is_none")]

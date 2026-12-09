@@ -477,6 +477,9 @@ pub enum Expr {
     /// elements are as these are ([`items_nullable`]), once `ARRAY[…]` has converted them to their
     /// common type where `converted` says how.
     Array { non_null: bool, items: Vec<Expr>, converted: Option<Box<Conversion>> },
+    /// An element `unnest(column)` gives of a column's array: non-null where the column's elements
+    /// are known non-null, as a CHECK keeps them ([`items_nullable`] of the column).
+    Unnested(Box<Expr>),
     /// The JSON a column holds read at literal keys (`doc -> 'a'`, `doc #>> '{a,b}'`): the column,
     /// the keys, whether the read gives text (`->>`, `#>>`) rather than JSON, and whether a key
     /// Postgres reads as an integer may index an array (`#>`, `#>>`). Typed and non-null as the JSON
@@ -1388,6 +1391,7 @@ fn unsure_elements(expr: Expr) -> Expr {
             converted,
         },
         Expr::Nullable(inner) => Expr::Nullable(Box::new(unsure_elements(*inner))),
+        Expr::Unnested(inner) => Expr::Unnested(Box::new(unsure_elements(*inner))),
         Expr::Narrowed(inner) => Expr::Narrowed(Box::new(unsure_elements(*inner))),
         Expr::Guarded(inner, types) => Expr::Guarded(Box::new(unsure_elements(*inner)), types),
         Expr::NotJsonb(inner) => Expr::NotJsonb(Box::new(unsure_elements(*inner))),
@@ -1503,6 +1507,7 @@ fn resolve_may(expr: &Expr, leaves: Option<&[DescribedColumn]>) -> (Fact, May) {
             Some(col) => (Fact { non_null: !col.nullable, type_oid: (col.type_oid != oid::UNKNOWN).then_some(col.type_oid) }, May::ANYTHING),
             None => (NOTHING, May::ANYTHING),
         },
+        Expr::Unnested(inner) => (Fact { non_null: items_nullable(inner, leaves, &|_| false) == Some(false), type_oid: None }, May::ANYTHING),
         Expr::Row(i, _) => match leaves.and_then(|l| l.get(*i)) {
             Some(col) => (Fact { non_null: !col.nullable || col.own_row, type_oid: (col.type_oid != oid::UNKNOWN).then_some(col.type_oid) }, May::ANYTHING),
             None => (NOTHING, May::ANYTHING),
@@ -1888,6 +1893,7 @@ pub fn items_nullable(expr: &Expr, leaves: Option<&[DescribedColumn]>, is_array:
             _ => array_items(items, leaves, is_array),
         },
         Expr::Nullable(inner) | Expr::Guarded(inner, _) | Expr::NotJsonb(inner) | Expr::Narrowed(inner) | Expr::NotRow(inner, _) | Expr::CastsToPath(inner, _) => items_nullable(inner, leaves, is_array),
+        Expr::Unnested(_) => None,
         // An array converted element by element through a user's cast function may hold a NULL
         // where it held a value.
         Expr::Converted(c) => {
@@ -1957,7 +1963,7 @@ impl Nesting {
 pub fn nesting(expr: &Expr, leaves: Option<&[DescribedColumn]>, is_array: &dyn Fn(u32) -> Option<bool>) -> Option<Nesting> {
     let nested = match expr {
         Expr::Array { items, .. } => items_nesting(items, leaves, is_array),
-        Expr::Nullable(inner) | Expr::Guarded(inner, _) | Expr::NotJsonb(inner) | Expr::NotJsonbItems(inner) | Expr::Narrowed(inner) | Expr::NotRow(inner, _) | Expr::CastsToPath(inner, _) => nesting(inner, leaves, is_array),
+        Expr::Nullable(inner) | Expr::Guarded(inner, _) | Expr::NotJsonb(inner) | Expr::NotJsonbItems(inner) | Expr::Narrowed(inner) | Expr::NotRow(inner, _) | Expr::CastsToPath(inner, _) | Expr::Unnested(inner) => nesting(inner, leaves, is_array),
         // Converting an array element by element keeps its dimensions.
         Expr::Converted(c) => return nesting(&c.values, leaves, is_array),
         Expr::Call(call) => match (call.fact(leaves), &call.claim) {
@@ -1968,6 +1974,25 @@ pub fn nesting(expr: &Expr, leaves: Option<&[DescribedColumn]>, is_array: &dyn F
         _ => None,
     };
     nested.filter(|n| *n != Nesting::FLAT)
+}
+
+/// What the arrays an array of arrays collects say of their own elements ([`DescribedColumn::innermost_items`]):
+/// `array_agg(tags)` and `ARRAY[tags, tags]` collect the arrays a column holds, whose elements are
+/// known where every one of them says so ([`items_nullable`]). An array an expression computes, a
+/// slice or a cast, says nothing of its elements here.
+pub fn collected_items(expr: &Expr, leaves: Option<&[DescribedColumn]>, is_array: &dyn Fn(u32) -> bool) -> Option<bool> {
+    fn column(item: &Expr) -> bool {
+        match item {
+            Expr::Leaf(_) => true,
+            Expr::Nullable(inner) | Expr::Narrowed(inner) => column(inner),
+            _ => false,
+        }
+    }
+    match expr {
+        Expr::Array { items, .. } => join_items(items.iter().map(|item| column(item).then(|| items_nullable(item, leaves, is_array)).flatten())),
+        Expr::Nullable(inner) | Expr::Narrowed(inner) => collected_items(inner, leaves, is_array),
+        _ => None,
+    }
 }
 
 /// How an array built from `items` nests: one item that is an array decides it, since Postgres's
@@ -2027,7 +2052,7 @@ fn array_items(items: &[Expr], leaves: Option<&[DescribedColumn]>, is_array: &dy
 fn reads_unread(expr: &Expr) -> bool {
     match expr {
         Expr::Unread(_) => true,
-        Expr::Nullable(inner) | Expr::Guarded(inner, _) | Expr::NotJsonb(inner) | Expr::NotJsonbItems(inner) | Expr::Narrowed(inner) | Expr::NotRow(inner, _) | Expr::CastsToPath(inner, _) => reads_unread(inner),
+        Expr::Nullable(inner) | Expr::Guarded(inner, _) | Expr::NotJsonb(inner) | Expr::NotJsonbItems(inner) | Expr::Narrowed(inner) | Expr::NotRow(inner, _) | Expr::CastsToPath(inner, _) | Expr::Unnested(inner) => reads_unread(inner),
         Expr::JsonPath { base, .. } => reads_unread(base),
         Expr::Every(operands, _) | Expr::Any(operands, _) => operands.iter().any(reads_unread),
         Expr::Array { items, .. } => items.iter().any(reads_unread),
@@ -2043,7 +2068,7 @@ fn reads_unread(expr: &Expr) -> bool {
 pub fn named_types(expr: &Expr, leaves: Option<&[DescribedColumn]>, out: &mut Vec<u32>) {
     out.extend(resolve(expr, leaves).type_oid);
     match expr {
-        Expr::Nullable(inner) | Expr::Guarded(inner, _) | Expr::NotJsonb(inner) | Expr::NotJsonbItems(inner) | Expr::Narrowed(inner) | Expr::NotRow(inner, _) | Expr::CastsToPath(inner, _) => named_types(inner, leaves, out),
+        Expr::Nullable(inner) | Expr::Guarded(inner, _) | Expr::NotJsonb(inner) | Expr::NotJsonbItems(inner) | Expr::Narrowed(inner) | Expr::NotRow(inner, _) | Expr::CastsToPath(inner, _) | Expr::Unnested(inner) => named_types(inner, leaves, out),
         Expr::Every(operands, _) | Expr::Any(operands, _) => operands.iter().for_each(|o| named_types(o, leaves, out)),
         Expr::Array { items, .. } => items.iter().for_each(|i| named_types(i, leaves, out)),
         Expr::Call(call) => call.args.iter().for_each(|a| named_types(a, leaves, out)),
@@ -2092,7 +2117,7 @@ fn spelled_array(expr: &Expr) -> bool {
 fn builds_array(expr: &Expr) -> bool {
     match expr {
         Expr::Array { .. } => true,
-        Expr::Nullable(inner) | Expr::Guarded(inner, _) | Expr::NotJsonb(inner) | Expr::NotJsonbItems(inner) | Expr::Narrowed(inner) | Expr::NotRow(inner, _) | Expr::CastsToPath(inner, _) => builds_array(inner),
+        Expr::Nullable(inner) | Expr::Guarded(inner, _) | Expr::NotJsonb(inner) | Expr::NotJsonbItems(inner) | Expr::Narrowed(inner) | Expr::NotRow(inner, _) | Expr::CastsToPath(inner, _) | Expr::Unnested(inner) => builds_array(inner),
         Expr::Call(call) => matches!(call.claim, Claim::Array(_)),
         _ => false,
     }
@@ -2340,6 +2365,7 @@ fn elements_not_jsonb(expr: Expr) -> Expr {
         Expr::Every(operands, ty) => Expr::Every(operands.into_iter().map(elements_not_jsonb).collect(), ty),
         Expr::Any(operands, ty) => Expr::Any(operands.into_iter().map(elements_not_jsonb).collect(), ty),
         Expr::Nullable(inner) => Expr::Nullable(Box::new(elements_not_jsonb(*inner))),
+        Expr::Unnested(inner) => Expr::Unnested(Box::new(elements_not_jsonb(*inner))),
         Expr::Guarded(inner, types) => Expr::Guarded(Box::new(elements_not_jsonb(*inner)), types),
         Expr::NotJsonb(inner) => Expr::NotJsonb(Box::new(elements_not_jsonb(*inner))),
         Expr::Narrowed(inner) => Expr::Narrowed(Box::new(elements_not_jsonb(*inner))),
@@ -3083,12 +3109,17 @@ impl Reader<'_> {
             // array itself (`array[tags]`, `array['{NULL}'::int[]]`) makes the array one of more
             // dimensions, whose elements unnest gives, NULL ones among them; a string literal,
             // read as text, takes the type of the elements beside it, an array only where one of
-            // them is. Any other array may hold NULL elements whatever its column says.
+            // them is. `unnest(tags)` of a column gives that column's elements, none NULL where
+            // the column's are known non-null ([`Expr::Unnested`]). Any other array may hold NULL
+            // elements.
             (Dialect::Postgres, "unnest", 1) if self.trust.builtin("unnest") => match array_elements(&f.args[0]) {
                 Some(elements) => Expr::Every(elements.into_iter().map(|e| Expr::Guarded(Box::new(self.read(e)), POSTGRES_SCALARS)).collect(), Ty::Unknown),
                 // An enum's labels, each a value.
                 None if self.enum_range(&f.args[0]) => Expr::NonNull(None),
-                None => Expr::Unknown,
+                None => match self.read(&f.args[0]) {
+                    column @ (Expr::Leaf(_) | Expr::Narrowed(_)) => Expr::Unnested(Box::new(column)),
+                    _ => Expr::Unknown,
+                },
             },
             (Dialect::Postgres, POSTGRES_ENUM_RANGE, 1 | 2) if self.trust.builtin(POSTGRES_ENUM_RANGE) => Expr::Array { non_null: true, items: Vec::new(), converted: None },
             // A range's constructor answers a range whatever its arguments; a multirange's, of
@@ -5183,7 +5214,7 @@ impl WrittenReturning {
                         WrittenLeaf::Selected(i) => selected(*i),
                         WrittenLeaf::Other => false,
                     };
-                    DescribedColumn { name: String::new(), type_oid: oid::UNKNOWN, typmod: -1, type_name: String::new(), nullable: !non_null, nullable_items: None, distinct_items: false, nested: None, values: None, document: None, non_finite: Default::default(), facts: Default::default(), whole_row: false, own_row: false }
+                    DescribedColumn { name: String::new(), type_oid: oid::UNKNOWN, typmod: -1, type_name: String::new(), nullable: !non_null, nullable_items: None, distinct_items: false, nested: None, innermost_items: None, values: None, document: None, non_finite: Default::default(), facts: Default::default(), whole_row: false, own_row: false }
                 })
                 .collect();
             (!value.cast || uncast(column)) && resolve(&value.claim, Some(&leaves)).non_null
@@ -5606,7 +5637,7 @@ fn reads_leaf(expr: &Expr) -> bool {
         Expr::Leaf(_) | Expr::Row(..) => true,
         Expr::Nullable(inner) => reads_leaf(inner),
         Expr::Every(operands, _) | Expr::Any(operands, _) => operands.iter().any(reads_leaf),
-        Expr::Guarded(inner, _) | Expr::NotJsonb(inner) | Expr::NotJsonbItems(inner) | Expr::Narrowed(inner) | Expr::NotRow(inner, _) | Expr::CastsToPath(inner, _) => reads_leaf(inner),
+        Expr::Guarded(inner, _) | Expr::NotJsonb(inner) | Expr::NotJsonbItems(inner) | Expr::Narrowed(inner) | Expr::NotRow(inner, _) | Expr::CastsToPath(inner, _) | Expr::Unnested(inner) => reads_leaf(inner),
         Expr::JsonPath { base, .. } => reads_leaf(base),
         Expr::Array { items, .. } => items.iter().any(reads_leaf),
         Expr::NonNull(_) | Expr::Unknown | Expr::Unread(_) => false,
@@ -5729,7 +5760,7 @@ mod tests {
     }
 
     fn col(nullable: bool, type_oid: u32) -> DescribedColumn {
-        DescribedColumn { name: "a".into(), type_oid, typmod: -1, type_name: String::new(), nullable, nullable_items: None, distinct_items: false, nested: None, values: None, document: None, non_finite: Default::default(), facts: Default::default(), whole_row: false, own_row: false }
+        DescribedColumn { name: "a".into(), type_oid, typmod: -1, type_name: String::new(), nullable, nullable_items: None, distinct_items: false, nested: None, innermost_items: None, values: None, document: None, non_finite: Default::default(), facts: Default::default(), whole_row: false, own_row: false }
     }
 
     #[test]
@@ -6931,8 +6962,8 @@ mod tests {
         assert_eq!(p.leaves.as_deref(), Some("SELECT u AS a0 FROM users u WHERE u.id = NULL"));
         // The probe says whether it was the row after all: a column named like the alias is not,
         // whatever its type is named.
-        let row = DescribedColumn { name: "whole".into(), type_oid: 16500, typmod: -1, type_name: "users".into(), nullable: true, nullable_items: None, distinct_items: false, nested: None, values: None, document: None, non_finite: Default::default(), facts: Default::default(), whole_row: false, own_row: true };
-        let column = DescribedColumn { name: "whole".into(), type_oid: oid::TEXT, typmod: -1, type_name: "text".into(), nullable: true, nullable_items: None, distinct_items: false, nested: None, values: None, document: None, non_finite: Default::default(), facts: Default::default(), whole_row: false, own_row: false };
+        let row = DescribedColumn { name: "whole".into(), type_oid: 16500, typmod: -1, type_name: "users".into(), nullable: true, nullable_items: None, distinct_items: false, nested: None, innermost_items: None, values: None, document: None, non_finite: Default::default(), facts: Default::default(), whole_row: false, own_row: true };
+        let column = DescribedColumn { name: "whole".into(), type_oid: oid::TEXT, typmod: -1, type_name: "text".into(), nullable: true, nullable_items: None, distinct_items: false, nested: None, innermost_items: None, values: None, document: None, non_finite: Default::default(), facts: Default::default(), whole_row: false, own_row: false };
         let named_alike = DescribedColumn { type_oid: 16600, type_name: "users".into(), ..column.clone() };
         assert!(resolve(p.head[0].as_ref().unwrap(), Some(&[row])).non_null);
         assert!(!resolve(p.head[0].as_ref().unwrap(), Some(&[column])).non_null);
