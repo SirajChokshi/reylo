@@ -78,15 +78,11 @@ export function checkNonFinite(type: EngineType | undefined, name: string, v: un
   if (!(Number.isNaN(v) ? type.nan : type.infinity)) throw new ParameterError(`Parameter "${name}" is ${v}, which its type${type.kind === "decimal" ? ", a numeric with a precision," : ""} holds no value for.`);
 }
 
-// An integer parameter takes a whole number, and a 64-bit one a BigInt too (a string of digits
-// outside SQLite, as its type says): a driver or a server left to itself reads another value as
-// some integer, and the statement then matches, or stores, a value nobody passed. SQLite compares
-// the text '1' and the integer 1 as INTEGER affinity reads them, and reads `true` as 1 once it is
-// bound as 1 or as the REAL 1.0; SQL Server's `int` parameter rounds 1.5 to 2, or compares it as
-// the float, where the literal 1.5 matches no row; and a number past 2^53 - 1 is already rounded,
-// so it names another integer than the one written. A kind that may be a float, text or a BLOB
-// beside the integer (a SQLite NUMERIC's, or what a declared column stores outside a STRICT table)
-// takes the value the database reads it as, since the column may hold one.
+// An integer parameter takes a whole number, and a 64-bit one a BigInt too, or a string of digits
+// outside SQLite, as its type says. Left to the driver or the server, another value is read as some
+// integer, and the statement matches or stores a value nobody passed: SQLite reads the text '1' as
+// 1, `true` as 1, and a number past 2^53 - 1 is already rounded to another integer. A kind that may
+// also be a float, text or a BLOB, as a SQLite NUMERIC's, takes the value the database reads it as.
 function takesOther(part: string): boolean {
   return part === "float" || part === "text" || part === "bytes" || part === "unknown" || part.startsWith("(") || part.startsWith("{");
 }
@@ -106,7 +102,7 @@ export function checkInteger(kind: Kind, name: string, v: unknown, dialect: Dial
   }
   const parts = kind.split("|");
   if (parts.some(takesOther)) return;
-  const wide = parts.some((p) => p === "int8" || p.endsWith("int8"));
+  const wide = parts.includes("int8");
   const digits = wide && dialect !== "sqlite";
   const takes = wide ? (digits ? "a whole number, a bigint, or a string of digits" : "a whole number or a bigint") : "a whole number";
   const fail = (why: string): never => {
@@ -123,7 +119,7 @@ export function checkInteger(kind: Kind, name: string, v: unknown, dialect: Dial
 }
 
 /** The checks a module passes, each where a parameter of its statement needs it. */
-export type ValueChecks = { readonly time?: typeof checkTime; readonly binary?: typeof checkBinary; readonly nonFinite?: typeof checkNonFinite; readonly integer?: typeof checkInteger };
+export type ValueChecks = { readonly time?: typeof checkTime; readonly binary?: typeof checkBinary; readonly nonFinite?: typeof checkNonFinite };
 
 /** Every check, which `defineQuery` passes. */
-export const allValueChecks: ValueChecks = { time: checkTime, binary: checkBinary, nonFinite: checkNonFinite, integer: checkInteger };
+export const allValueChecks: ValueChecks = { time: checkTime, binary: checkBinary, nonFinite: checkNonFinite };

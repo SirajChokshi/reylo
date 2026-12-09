@@ -397,12 +397,12 @@ test("postgres: postgres.js, which binds a date or time string through new Date(
 test("what run returns goes back in: a SQLite truth value as 1 or 0, a Postgres extended or BC year in Postgres's own form", async () => {
   const s = (name: string) => ({ type: pgType(name) });
   // SQLite: better-sqlite3 refuses a boolean and libSQL binds it as the REAL 1.0.
-  const lq: QueryModule<"sqlite"> = { dialect: "sqlite", sql: "select :a as a, :b as b, :n as n", params: ["a", "b", "n"], inputs: { a: s("numeric"), b: s("integer"), n: s("integer") } };
+  const lq: QueryModule<"sqlite"> = { dialect: "sqlite", sql: "select :a as a, :b as b, :n as n", params: ["a", "b", "n"], inputs: { a: s("numeric"), b: { type: { kind: "boolean" } }, n: s("integer") } };
   const seen: unknown[][] = [];
   await execute({ execute: async (st: { args: unknown[] }) => (seen.push(st.args), { rows: [] }), executeMultiple: async () => {} }, lq, { a: true, b: false, n: 7 });
   assert.deepEqual([...seen], [[1, 0, 7]]);
   // MySQL's drivers bind a boolean as 1 themselves.
-  const mq: QueryModule<"mysql"> = { dialect: "mysql", sql: "select :f as f", params: ["f"], inputs: { f: s("int4") } };
+  const mq: QueryModule<"mysql"> = { dialect: "mysql", sql: "select :f as f", params: ["f"], inputs: { f: { type: { kind: "integer", bits: 8, label: "tinyint(1)" } } } };
   seen.length = 0;
   await execute({ query: async () => [[], []] as [unknown, unknown], execute: async (_: string, v?: unknown[]) => (seen.push(v!), [[], []] as [unknown, unknown]) }, mq, { f: true });
   assert.deepEqual([...seen], [[true]]);
