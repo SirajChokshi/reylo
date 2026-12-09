@@ -727,10 +727,33 @@ fn engine_command(args: &[String]) -> i32 {
     0
 }
 
+/// A reader that stops early (`head`, a pager that quits) closes the pipe, and the next write to
+/// stdout fails. `println!` and `print!` panic on that failure, which aborts the process. The
+/// reader ending the output is not a failure of the command, so that close exits 0. Any other
+/// write failure still panics.
+fn exit_when_stdout_closes() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if info.payload_as_str().is_some_and(stdout_closed) {
+            std::process::exit(0);
+        }
+        previous(info);
+    }));
+}
+
+/// Whether a panic is the standard library's failed write to stdout because the reader closed.
+fn stdout_closed(message: &str) -> bool {
+    let Some(why) = message.strip_prefix("failed printing to stdout: ") else { return false };
+    // Unix reports a closed pipe as "Broken pipe". Windows reports the same close as error 109
+    // (the pipe has ended) or 232 (the pipe is being closed).
+    why.starts_with("Broken pipe") || why.contains("os error 109") || why.contains("os error 232")
+}
+
 /// Runs the `reylo` command on the process's arguments, and exits with its status. In a Rust
 /// project whose `Cargo.lock` locks another version of the `reylo` crate, it runs that version's
 /// binary instead (`matched`).
 pub fn main() {
+    exit_when_stdout_closes();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(code) = matched::elsewhere(&args) {
         std::process::exit(code);
