@@ -190,14 +190,6 @@ alter table products add constraint products_price_check check (price > 0) not v
 alter table products validate constraint products_price_check;
 ```
 
-Why this takes two migration files:
-
-- **Plain `add constraint` blocks the table:** Scanning existing rows inside `alter table` holds `ACCESS EXCLUSIVE`, stalling reads and writes for seconds or longer on large tables. In Reylo's lock tests on 3-million-row tables, single-file changes blocked writes for up to a second. The split files blocked for 0 ms.
-- **File 1 runs a read check and a fast catalog edit:** The `do $$` block takes `ACCESS SHARE` (blocking nothing) and stops at the first bad row. Then `add constraint … not valid` updates the catalog in milliseconds and enforces the check on new and updated rows.
-- **File 2 validates existing rows online:** Running `validate constraint` scans existing rows under `SHARE UPDATE EXCLUSIVE` so reads and writes continue, then marks the check valid.
-- **Separate files release the exclusive lock first:** Each migration file runs in one transaction, and Postgres keeps every lock until commit. Putting both statements in one file would hold file 1's exclusive lock across the entire scan.
-- **File 2 is still needed after the row check:** A concurrent write between the `select` and `add … not valid` can slip past the check. Until `validate constraint` finishes, Postgres treats the constraint as unproven. For example, a later `set not null` cannot skip its scan.
-
 With a `price = 0` row in the table, `reylo migrate deploy` stops on file 1 before touching the catalog. The old check stays intact, unrelated updates keep working, and deploy prints the query to inspect failing rows:
 
 ```terminal
@@ -215,6 +207,13 @@ Applying to postgres://localhost:5432/app
 ```
 
 Running `reylo migrate deploy --dry-run` catches the same row before anything runs. It prints `✗ fails on this database: 1 row breaks products_price_check` with the same `select`.
+
+<Details summary="Why two migration files" id="why-two-files">
+
+- **Separate transactions release the exclusive lock first:** Each migration file runs in one transaction, and Postgres keeps every lock until commit. Putting both statements in one file would hold file 1's `ACCESS EXCLUSIVE` lock across the scan. Splitting lets file 2 validate under `SHARE UPDATE EXCLUSIVE` without blocking writes. On 3-million-row tables, split files blocked writes for 0 ms versus up to a second for single-file changes.
+- **File 2 is still needed after the row check:** A concurrent write between the `select` and `add … not valid` can slip past the pre-check. Until `validate constraint` finishes, Postgres marks the constraint unproven, so a later `set not null` cannot skip its scan.
+
+</Details>
 
 Strict checks also cover `SET NOT NULL`, which Reylo splits through a `not valid` check on `col is distinct from null`. To skip the extra read on a large table you've already checked, pass `--no-strict-checks` or set [`migrate.strict_checks: false`](/docs/configuration#migratestrict_checks):
 
