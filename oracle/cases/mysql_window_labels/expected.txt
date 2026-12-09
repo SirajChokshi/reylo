@@ -1,0 +1,10 @@
+case_of_enum.sql: many () -> { maybe_role: enum?, role_or_status: varchar?, role_or_text: varchar }
+case_of_set.sql: many () -> { maybe_perms: set{text}?, perms_or_text: varchar }
+lag_in_json.sql: many () -> { o: json { prev: enum?, prev_perms: set{text}? } }
+lag_of_enum.sql: many () -> { role: enum('admin' | 'member' | 'guest'), prev: enum? }
+lag_of_expression.sql: many () -> { prev: varchar?, prev_bio: varchar?, first_role: char?, top_role: char }
+lag_of_joined.sql: many () -> { prev_kind: enum? }
+lag_of_set.sql: many () -> { prev_perms: set{text}?, next_perms: set{text}? }
+lag_through_derived.sql: many () -> { prev: enum?, prev_perms: set{text}? }
+lag_with_default.sql: many () -> { prev: varchar, prev_perms: varchar, prev_or_status: varchar? }
+lead_of_enum.sql: many () -> { next_role: enum?, next_status: enum? }

@@ -159,6 +159,10 @@ pub(crate) fn of(code: u32, flags: u32, charset: u32, length: Option<u32>) -> Ty
         253 | 15 if charset == BINARY => Type::bytes().named("varbinary"),
         254 if flags & ENUM != 0 => Type::text().named("enum"),
         254 if flags & SET != 0 => set(),
+        // A CASE that returns an ENUM, and LAG and LEAD of one, which MySQL prepares as the ENUM
+        // itself, one of its labels; and LAG and LEAD of a SET, its members as a SET holds them.
+        247 => Type::text().named("enum"),
+        248 => set(),
         254 => Type::text().named("char"),
         253 | 15 => Type::text().named("varchar"),
         249..=252 => Type::text().named("text"),
@@ -419,6 +423,8 @@ mod tests {
         assert_eq!(of(13, 0, 0, None).short(), "year");
         assert_eq!(of(254, ENUM, 255, None).short(), "enum");
         assert_eq!(of(254, SET, 255, None).short(), "set{text}");
+        assert_eq!(of(247, 0, 255, None).short(), "enum");
+        assert_eq!(of(248, 0, 255, None).short(), "set{text}");
         assert_eq!(serde_json::to_value(enumeration(labels("enum('x','y')"))).unwrap(), serde_json::json!({"kind": "enum", "type": {"kind": "text"}, "values": [{"value": "x"}, {"value": "y"}], "label": "enum"}));
         assert_eq!(serde_json::to_value(set_of(labels("set('a','b')"))).unwrap(), serde_json::json!({"kind": "array", "distinct": true, "element": {"type": {"kind": "enum", "type": {"kind": "text"}, "values": [{"value": "a"}, {"value": "b"}]}}, "label": "set"}));
         assert_eq!(of(253, 0, BINARY, None).short(), "varbinary");
@@ -430,7 +436,7 @@ mod tests {
         // A DATE and a DATETIME hold year 0000, which the default sql_mode takes.
         assert_eq!(serde_json::to_value(of(10, 0, 0, None)).unwrap(), serde_json::json!({"kind": "date", "min": "0000-01-01", "label": "date"}));
         assert_eq!(serde_json::to_value(of(12, 0, 0, None)).unwrap()["min"], "0000-01-01T00:00:00");
-        for code in [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 242, 245, 246, 249, 250, 251, 252, 253, 254, 255] {
+        for code in [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 242, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255] {
             of(code, 0, 0, Some(5)).check().unwrap_or_else(|e| panic!("{code}: {e}"));
         }
     }
