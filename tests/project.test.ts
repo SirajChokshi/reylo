@@ -2,9 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { engine } from "../src/engine.ts";
-import { dialectOf, findProjectFile, packageDir, readEnvFile, resolveProject } from "../src/project.ts";
+import { dialectOf, findProjectFile, packageDir, readEnvFile, resolveProject, sqlitePath, sqliteTarget } from "../src/project.ts";
 import { Session } from "../src/analyze.ts";
 
 // The engine's core reads the project file, whichever database's engine is asked.
@@ -340,4 +340,19 @@ test("js.drivers names drivers of the project's dialect, each by a name the dial
   writeFileSync(join(dir, ".env"), "DATABASE_URL=clickhouse+http://default@127.0.0.1:8123/db\n");
   writeFileSync(join(dir, ".reylo.yaml"), "js:\n  drivers: [pg]\n");
   assert.match(resolveProject(e, dir, {}).error ?? "", /js\.drivers: a clickhouse query runs on the one client it is given/);
+});
+
+test("a SQLite URL's query string is read as options, and sqlite::memory: is an in-memory database", () => {
+  const root = resolve("/app");
+  const uri = (name: string) => `file:${resolve(root, name).replaceAll("\\", "/").replaceAll(" ", "%20")}`;
+  assert.equal(sqlitePath("sqlite:./app.db?mode=ro", root), resolve(root, "./app.db"));
+  assert.equal(sqlitePath("file:./app.db?immutable=1#main", root), resolve(root, "./app.db"));
+  assert.equal(sqlitePath("sqlite::memory:", root), ":memory:");
+  assert.equal(sqlitePath("sqlite://:memory:", root), ":memory:");
+  assert.equal(sqlitePath("file::memory:?cache=shared", root), ":memory:");
+  assert.equal(sqlitePath("sqlite:./app.db?mode=memory", root), ":memory:");
+  assert.equal(sqliteTarget("sqlite:./app.db", root), resolve(root, "./app.db"));
+  assert.equal(sqliteTarget("sqlite:./my app.db?mode=ro&immutable=1", root), `${uri("./my app.db")}?mode=ro&immutable=1`);
+  assert.equal(sqliteTarget("sqlite:./app.db?mode=rwc&vfs=unix", root), `${uri("./app.db")}?mode=ro&vfs=unix`);
+  assert.equal(sqliteTarget("sqlite::memory:?cache=shared", root), ":memory:");
 });

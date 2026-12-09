@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { createHash } from "node:crypto";
 import { join, relative } from "node:path";
 import { anyEngine, DIAGNOSTIC, engine, reason, MissingEngine, REYLO_VERSION, Unreachable, type Analysis, type Engine, type Lexed, type Schema } from "./engine.ts";
-import { packageDir, resolveProject, sqlitePath, type Dialect, type ResolvedProject } from "./project.ts";
+import { packageDir, resolveProject, sqlitePath, sqliteTarget, type Dialect, type ResolvedProject } from "./project.ts";
 import { NotMysql, refusedLogin } from "./connection.ts";
 import { keptError } from "./server-errors.ts";
 import { NotPrepared, openProjectDrivers, placeRefusal, projectDriverVersions, type SqliteDriver } from "./sqlite-drivers.ts";
@@ -636,7 +636,7 @@ export class Session {
     // is prepared on the app's own SQLite drivers too, which are the app's, not the engine's.
     const target = dialect === "sqlite" ? sqlitePath(url, root) : url;
     // On SQLite the project's directory too, whose package.json names the SQLite engines the app runs.
-    const c = await this.#engine.open(target, dialect === "sqlite" ? { project: packageDir(root) } : {});
+    const c = await this.#engine.open(dialect === "sqlite" ? sqliteTarget(url, root) : url, dialect === "sqlite" ? { project: packageDir(root) } : {});
     let drivers: SqliteDriver[] | undefined;
     // The drivers are opened again once the package.json that names them changes, so a build step's
     // session that outlives an edit of it asks the drivers the app has now.

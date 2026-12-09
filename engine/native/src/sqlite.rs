@@ -31,7 +31,10 @@ struct Connection {
 
 /// A database file as a connection reads it (`File::open`).
 struct File {
+    /// The file's path, which its copies and logs are named from.
     path: String,
+    /// The SQLite URI the file opens by, where its URL carries a query string (`sqlite_target`).
+    uri: Option<String>,
     /// Whether another process held the file the last time: the next request reads a copy at once.
     #[cfg(not(target_family = "wasm"))]
     held: std::cell::Cell<bool>,
@@ -292,9 +295,15 @@ impl ReadableFile {
 }
 
 impl File {
-    fn new(path: &str) -> File {
+    fn new(target: &str) -> File {
+        // A target with a query string is the URI `sqlite_target` writes, whose path is percent-encoded.
+        let (path, uri) = match target.strip_prefix("file:").and_then(|rest| rest.split_once('?')) {
+            Some((encoded, _)) => (crate::project::percent_decode(encoded), Some(target.to_string())),
+            None => (target.to_string(), None),
+        };
         File {
-            path: path.to_string(),
+            path,
+            uri,
             #[cfg(not(target_family = "wasm"))]
             held: std::cell::Cell::new(false),
             #[cfg(not(target_family = "wasm"))]
@@ -307,7 +316,7 @@ impl File {
         if self.path == ":memory:" {
             return Db::open_in_memory();
         }
-        let db = Db::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI)?;
+        let db = Db::open_with_flags(self.uri.as_deref().unwrap_or(&self.path), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI)?;
         // A database in WAL mode keeps its index in shared memory, the `-shm` file mapped, which
         // WebAssembly cannot map: in exclusive locking mode SQLite keeps the index in its own memory
         // and reads the log whole. WASI's file locks are no-ops, so the mode holds nothing against the
@@ -565,6 +574,44 @@ mod tests {
         }
         // A UNIQUE that aborts deletes nothing.
         assert_eq!(reached("abort", "unique"), (vec!["p".to_string()], false));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_url_query_string_is_read_as_options_and_a_held_file_with_one_is_still_copied() {
+        let _turn = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("reylo-sqlite-uri-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.db");
+        Db::open(&path).unwrap().execute_batch("create table users (id integer primary key, name text not null); insert into users (name) values ('ada');").unwrap();
+        let target = |query: &str| crate::project::sqlite_target(&format!("sqlite:{}?{query}", path.display()), &dir).unwrap();
+        let name = |target: &str| File::new(target).open().and_then(|db| db.query_row("select name from users", [], |r| r.get::<_, String>(0)));
+        assert_eq!(name(&target("mode=ro")).unwrap(), "ada");
+        assert_eq!(name(&target("immutable=1")).unwrap(), "ada");
+        // A mode that would write, or create a missing file, reads instead.
+        assert_eq!(name(&target("mode=rwc")).unwrap(), "ada");
+        let missing = crate::project::sqlite_target(&format!("sqlite:{}?mode=rwc", dir.join("missing.db").display()), &dir).unwrap();
+        assert!(File::new(&missing).open().is_err());
+        assert!(!dir.join("missing.db").exists());
+        // A VFS SQLite does not have is looked up by the name the query gives, so the query reached SQLite as options.
+        assert!(name(&target("vfs=noreylo")).unwrap_err().to_string().contains("noreylo"));
+        // The query names no part of the file: a held file is copied from the path alone.
+        let app = Db::open(&path).unwrap();
+        app.execute_batch("pragma journal_mode = wal; pragma wal_autocheckpoint = 0; insert into users (name) values ('grace'); pragma locking_mode = exclusive; begin exclusive; commit;").unwrap();
+        let file = File::new(&target("mode=ro"));
+        let db = file.open().unwrap();
+        assert!(file.held.get());
+        assert_eq!(db.query_row("select count(*) from users", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+        drop(db);
+        drop(file);
+        drop(app);
+        // `:memory:` is an empty in-memory database, with a query string or without one.
+        for url in ["sqlite::memory:", "sqlite::memory:?cache=shared", "file::memory:?cache=shared", "sqlite:./fresh.db?mode=memory"] {
+            let target = crate::project::sqlite_target(url, &dir).unwrap();
+            assert_eq!(target, ":memory:", "{url}");
+            assert_eq!(File::new(&target).open().unwrap().query_row("select count(*) from sqlite_schema", [], |r| r.get::<_, i64>(0)).unwrap(), 0, "{url}");
+        }
+        assert!(!dir.join(":memory:").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

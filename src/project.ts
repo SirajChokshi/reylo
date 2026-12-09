@@ -582,13 +582,31 @@ export function sqliteUrlProblem(url: string): string | undefined {
   }
 }
 
-/** `file:./dev.db`, `file:///abs/dev.db`, `sqlite:./dev.db`, `:memory:` → a path, relative ones resolved against baseDir. */
+/** The query string of a SQLite URL, without its `?`, empty where it has none. */
+function sqliteQuery(url: string): string {
+  const at = url.indexOf("?");
+  return at < 0 ? "" : url.slice(at + 1).split("#")[0]!;
+}
+
+/** `file:./dev.db`, `file:///abs/dev.db`, `sqlite:./dev.db`, `:memory:` → a path, relative ones resolved against baseDir. A query string and a fragment are no part of the path, and `:memory:` under any scheme, or a `mode=memory` option, is the in-memory database (`sqlite_path` in engine/native/src/project.rs). */
 export function sqlitePath(url: string, baseDir: string): string {
-  if (url === ":memory:" || url === "file::memory:") return ":memory:";
+  if (url === ":memory:") return ":memory:";
   const unusable = sqliteUrlProblem(url);
   if (unusable) throw new Error(`Cannot read the SQLite URL ${url}: ${unusable}.`);
-  const raw = url.startsWith("file://") ? fileURLToPath(url) : url.replace(/^(file|sqlite):(\/\/)?/, "");
+  const raw = url.startsWith("file://") ? fileURLToPath(url) : url.replace(/^(file|sqlite):(\/\/)?/, "").split(/[?#]/)[0]!;
+  if (raw === ":memory:" || sqliteQuery(url).split("&").includes("mode=memory")) return ":memory:";
   return isAbsolute(raw) ? raw : resolve(baseDir, raw);
+}
+
+/** What the analysis opens for a SQLite URL: the path `sqlitePath` names, as a SQLite URI carrying the URL's query string where it has one, so that SQLite reads the query as its options; the path alone otherwise (`sqlite_target` in engine/native/src/project.rs). */
+export function sqliteTarget(url: string, baseDir: string): string {
+  const path = sqlitePath(url, baseDir);
+  const query = sqliteQuery(url);
+  if (!query || path === ":memory:") return path;
+  // The analysis only reads: a `mode` that would write, or create a missing file, reads instead.
+  const options = query.split("&").map((pair) => (pair.startsWith("mode=") && pair !== "mode=memory" ? "mode=ro" : pair)).join("&");
+  const encoded = Array.from(new TextEncoder().encode(path.replaceAll("\\", "/")), (b) => (/[A-Za-z0-9\-._~\/:]/.test(String.fromCharCode(b)) && b < 128 ? String.fromCharCode(b) : `%${b.toString(16).toUpperCase().padStart(2, "0")}`)).join("");
+  return `file:${encoded}?${options}`;
 }
 
 /**

@@ -469,10 +469,12 @@ fn sqlite(located: &Located, queries: &Path, url: &str, sql: &str) -> Result<Val
     let path = PathBuf::from(reylo_engine::project::sqlite_path(url, &located.root).map_err(|why| format!("Cannot read the SQLite URL {url}: {why}."))?);
     let server = path.to_string_lossy().to_string();
     // A file that is gone is a database that cannot be reached: the entries are used as they are.
-    if !path.exists() {
+    // `:memory:` is no file, and an empty database.
+    if server != ":memory:" && !path.exists() {
         return offline(located, queries, &statement, &server, true, &located.cannot_connect(url, "it does not exist"));
     }
-    let conn = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let target = reylo_engine::project::sqlite_target(url, &located.root).map_err(|why| format!("Cannot read the SQLite URL {url}: {why}."))?;
+    let conn = reylo_engine::sqlite::ReadableFile::new(&target).open().map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let mut schema = sqlite_schema(&conn)?;
     let own = queries.join(format!("{statement}-{}.json", &sha256(&server)[..16]));
     if let Some(entry) = current(&own, &schema.fingerprint) {

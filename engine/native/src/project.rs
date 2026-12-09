@@ -117,20 +117,46 @@ pub fn dialect_of(url: &str) -> Option<Dialect> {
 
 /// `file:./dev.db`, `file:///abs/dev.db`, `sqlite:./dev.db`, `:memory:` → a path, a relative one
 /// resolved against `root` (`sqlitePath` in src/project.ts). A `file://` URL is read as Node's
-/// `fileURLToPath` reads it, or refused where it refuses it, with why (`sqliteUrlProblem`).
+/// `fileURLToPath` reads it, or refused where it refuses it, with why (`sqliteUrlProblem`). The
+/// query string and fragment of a `file:` or `sqlite:` URL are no part of the path, and `:memory:`,
+/// under any of those schemes, is the in-memory database.
 pub fn sqlite_path(url: &str, root: &Path) -> Result<String, String> {
-    if url == ":memory:" || url == "file::memory:" {
-        return Ok(":memory:".into());
+    sqlite_file(url, root).map(|(path, _)| path)
+}
+
+/// What the analysis opens for a SQLite URL (`sqliteTarget` in src/project.ts): the path
+/// [`sqlite_path`] names, as a SQLite URI carrying the URL's query string where it has one, so that
+/// SQLite reads the query as its options (`mode`, `immutable`, `vfs`, …); the path alone otherwise.
+pub fn sqlite_target(url: &str, root: &Path) -> Result<String, String> {
+    let (path, query) = sqlite_file(url, root)?;
+    if query.is_empty() || path == ":memory:" {
+        return Ok(path);
+    }
+    // The analysis only reads: a `mode` that would write, or create a missing file, reads instead.
+    let query = query.split('&').map(|pair| if pair.starts_with("mode=") && pair != "mode=memory" { "mode=ro" } else { pair }).collect::<Vec<_>>().join("&");
+    let encoded: String = path.replace('\\', "/").bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~/:".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    Ok(format!("file:{encoded}?{query}"))
+}
+
+/// The path a SQLite URL names, and its query string, empty where it has none. A `mode=memory`
+/// option names an in-memory database, as SQLite reads it.
+fn sqlite_file(url: &str, root: &Path) -> Result<(String, String), String> {
+    let query = url.split_once('?').map_or("", |(_, query)| query.split('#').next().unwrap_or_default());
+    if url == ":memory:" {
+        return Ok((":memory:".into(), query.into()));
     }
     let raw = match url.strip_prefix("file://") {
         Some(rest) => file_url_path(rest, cfg!(windows))?,
         None => {
             let rest = url.strip_prefix("file:").or_else(|| url.strip_prefix("sqlite:")).unwrap_or(url);
-            rest.strip_prefix("//").unwrap_or(rest).to_string()
+            rest.strip_prefix("//").unwrap_or(rest).split(['?', '#']).next().unwrap_or_default().to_string()
         }
     };
+    if raw == ":memory:" || query.split('&').any(|pair| pair == "mode=memory") {
+        return Ok((":memory:".into(), query.into()));
+    }
     let path = Path::new(&raw);
-    Ok(if path.is_absolute() { raw } else { root.join(path).to_string_lossy().into_owned() })
+    Ok((if path.is_absolute() { raw } else { root.join(path).to_string_lossy().into_owned() }, query.into()))
 }
 
 /// The path of a `file://` URL, `rest` being what follows `file://`: its host empty or
@@ -165,7 +191,7 @@ fn file_url_path(rest: &str, windows: bool) -> Result<String, String> {
     }
 }
 
-fn percent_decode(text: &str) -> String {
+pub(crate) fn percent_decode(text: &str) -> String {
     let b = text.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -851,6 +877,17 @@ mod tests {
             assert_eq!(sqlite_path("file:///var/my%20db.db", root).unwrap(), "/var/my db.db");
             assert_eq!(sqlite_path("file://localhost/var/app.db", root).unwrap(), "/var/app.db");
             assert!(sqlite_path("file://db.example/var/app.db", root).is_err());
+            // A query string is no part of the path, and `:memory:` is the in-memory database under each scheme.
+            assert_eq!(sqlite_path("sqlite:./app.db?mode=ro", root).unwrap(), "/app/./app.db");
+            assert_eq!(sqlite_path("file:./app.db?immutable=1#main", root).unwrap(), "/app/./app.db");
+            assert_eq!(sqlite_path("sqlite::memory:", root).unwrap(), ":memory:");
+            assert_eq!(sqlite_path("sqlite://:memory:", root).unwrap(), ":memory:");
+            assert_eq!(sqlite_path("file::memory:?cache=shared", root).unwrap(), ":memory:");
+            assert_eq!(sqlite_path("sqlite:./app.db?mode=memory", root).unwrap(), ":memory:");
+            assert_eq!(sqlite_target("sqlite:./app.db", root).unwrap(), "/app/./app.db");
+            assert_eq!(sqlite_target("sqlite::memory:?cache=shared", root).unwrap(), ":memory:");
+            assert_eq!(sqlite_target("sqlite:./my app.db?mode=ro&immutable=1", root).unwrap(), "file:/app/./my%20app.db?mode=ro&immutable=1");
+            assert_eq!(sqlite_target("sqlite:./app.db?mode=rwc&vfs=unix", root).unwrap(), "file:/app/./app.db?mode=ro&vfs=unix");
         }
     }
 
