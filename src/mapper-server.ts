@@ -13,7 +13,7 @@ import type { Codecs } from "./codecs.ts";
 import { Session } from "./analyze.ts";
 import { docComment, leadingComment, statementAfter } from "./doc-comment.ts";
 import { reportDiagnostics, type MapperDiagnostic } from "./mapper-diagnostics.ts";
-import { trimmedStatement } from "./loader.ts";
+import { statementText, trimmedStatement } from "./loader.ts";
 import { rowKeys, type Key } from "./intellisense.ts";
 
 type Project = {
@@ -118,8 +118,11 @@ export function mapperHandlers(): MapperHandlers {
     },
     async transform(params) {
       const p = params as { fileName: string; content: string; projectHandle: string };
-      const sql = p.content;
-      const size = Buffer.byteLength(sql);
+      // The file's own bytes stay the positions' text; the statement is read without a leading mark.
+      const file = p.content;
+      const sql = statementText(file);
+      const bom = file.length === sql.length ? 0 : 3;
+      const size = Buffer.byteLength(file);
       const diagnostics: MapperDiagnostic[] = [];
       // A project file (`.reylo.yaml` or `.reylo.yml`, or a `<name>.reylo.yaml` that `include` takes
       // in) is no query, and its module declares nothing.
@@ -132,7 +135,7 @@ export function mapperHandlers(): MapperHandlers {
         const leading = leadingComment(sql);
         const doc = docComment(leading.prose, statementAfter(sql, leading));
         const text = queryModule({ fileName: p.fileName, params: "unknown", row: "unknown", cardinality: "many", dialect: "postgres", queryError: `import("reylo").QueryError`, queryErrorOfQuery: `import("reylo").QueryError<"postgres">`, doc });
-        return { extension: ".ts" as const, ...reportDiagnostics(diagnostics), text, mappings: mapToStatement(text, sql) };
+        return { extension: ".ts" as const, ...reportDiagnostics(diagnostics), text, mappings: mapToStatement(text, file) };
       }
       // The analysis first, and the dialect from the session after it: a session whose `direct_url`
       // command has just succeeded takes the project the command's URL resolves to (src/analyze.ts).
@@ -158,19 +161,20 @@ export function mapperHandlers(): MapperHandlers {
         const { text, rows } = queryModuleAt({ fileName: p.fileName, params: paramsType, row: rowType, cardinality, dialect, queryError, doc: docComment(leading.prose, written, notes), texts: { sql: compiled, raw: sql, names }, columns, ordered });
         // The row's keys in both its types, the exported `Row` and the query's, which `.run()` gives
         // (src/intellisense.ts).
-        const keyed = rowKeys(text, rows, keys, outcome.ok ? outcome.analysis.places : undefined, size);
-        return { extension: ".ts" as const, ...reportDiagnostics(diagnostics), text, mappings: around(mapToStatement(text, sql), keyed) };
+        const places = outcome.ok ? outcome.analysis.places?.map((place) => (place && bom ? { at: [place.at[0] + bom, place.at[1] + bom] as [number, number] } : place)) : undefined;
+        const keyed = rowKeys(text, rows, keys, places, size);
+        return { extension: ".ts" as const, ...reportDiagnostics(diagnostics), text, mappings: around(mapToStatement(text, file), keyed) };
       };
 
       if (!outcome.ok) {
-        diagnostics.push(diag(size, outcome.message, 0, 1, outcome.code));
+        diagnostics.push(diag(size, outcome.message, bom, 1, outcome.code));
         return emit(undefined, "unknown", "unknown", "many", lexed?.params ?? []);
       }
       const { analysis } = outcome;
       // The types, the diagnostics the analysis gives and the untyped parameters' are one function
       // the docs site's playground shares (src/module-types.ts).
       const types = moduleTypes(sql, analysis, dialect, lexed, project.strictParams, project.projectFile, project.codecs, project.allowNestedArrays && dialect === "postgres");
-      diagnostics.push(...types.diagnostics.map((d) => diag(size, d.message, d.start, d.length, d.code)));
+      diagnostics.push(...types.diagnostics.map((d) => diag(size, d.message, d.start + bom, d.length, d.code)));
       // A decimal library the declared types name is the app's install beside the file, which the
       // project file can name before the app installs it.
       const library = project.codecs.decimal;

@@ -9,7 +9,7 @@ import { basename, dirname, extname, matchesGlob, relative, resolve, sep } from 
 import { styleText } from "node:util";
 import { Session } from "./analyze.ts";
 import { leadingComment, statementAfter, docComment } from "./doc-comment.ts";
-import { compiledText, DEFINE, moduleDefinition, moduleImports, moduleInputOf, moduleLibraries, type ModuleInput } from "./loader.ts";
+import { compiledText, DEFINE, moduleDefinition, moduleImports, moduleInputOf, moduleLibraries, statementText, type ModuleInput } from "./loader.ts";
 import { moduleTypes } from "./module-types.ts";
 import { exportName, RESERVED, reyloImport, standardQuery } from "./query-module.ts";
 import { geojsonTypesProblem, libraryProblem, PROJECT_FILE } from "./project.ts";
@@ -146,7 +146,7 @@ async function queryOf(name: string, file: string, base: string, out: string): P
   const where = shown(base, file);
   let sql: string;
   try {
-    sql = readFileSync(file, "utf8");
+    sql = statementText(readFileSync(file, "utf8"));
   } catch (e) {
     return [`${where}: cannot read it: ${(e as Error).message}`];
   }

@@ -51,6 +51,23 @@ function project(files: Record<string, string>): string {
   return root;
 }
 
+test("a .sql file saved as UTF-8 with a byte order mark is analyzed as the statement without it", () => {
+  const statement = "select id, name from users order by id\n";
+  const root = project({ "q/plain.sql": statement, "q/marked.sql": `\uFEFF${statement}`, "q/broken.sql": "\uFEFFselect nope from users\n" });
+  const plain = analyzeIn(root, ["q/plain.sql"]);
+  const marked = analyzeIn(root, ["q/marked.sql"]);
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.equal(marked.status, 0, marked.stderr);
+  assert.equal(marked.lines[0]!.sql, statement);
+  assert.deepEqual(marked.lines[0]!.result, plain.lines[0]!.result);
+  const broken = analyzeIn(root, ["q/broken.sql"]);
+  assert.equal(broken.status, 1, broken.stderr);
+  assert.deepEqual(broken.lines[0]!.diagnostics.map((d) => [d.message, "select nope from users\n".slice(d.start, d.end)]), [["no such column: nope", "nope"]]);
+  const generated = spawnSync(process.execPath, [join(import.meta.dirname, "..", "src", "cli.ts"), "generate", "typescript", "q/marked.sql", "--out", "marked.ts"], { cwd: root, env: inherited(), encoding: "utf8" });
+  assert.equal(generated.status, 0, generated.stderr);
+  assert.equal(readFileSync(join(root, "marked.ts"), "utf8").includes("\uFEFF"), false);
+});
+
 test("analyze prints each .sql file's descriptor under a directory, and exits 1 when one has a diagnostic", () => {
   const root = project({
     "q/get_user.sql": "-- One user, by id\nselect id, name from users where id = :id\n",

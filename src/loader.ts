@@ -17,6 +17,11 @@ import type { Dialect } from "./execute.ts";
 import { DIAGNOSTIC, type Analysis, type Lexed } from "./engine-core.ts";
 import { installedDrivers } from "./installed-drivers.ts";
 
+/** A `.sql` file saved as UTF-8 with a byte order mark starts with U+FEFF, which is the encoding's mark and no part of the statement. */
+export function statementText(sql: string): string {
+  return sql.startsWith("\uFEFF") ? sql.slice(1) : sql;
+}
+
 export type SqlModule = {
   code: string;
   /** The `reylo/.cache/` entry the module was built from. A bundler watches it, so that the module is built again when the type check analyzes the statement anew (after a migration). */
@@ -54,6 +59,7 @@ export async function sqlModule(path: string, sql: string, app?: string | null):
  * fails the build, which starts with `path`.
  */
 export async function moduleInputOf(path: string, sql: string, app: string | null = null, workspace = false): Promise<{ input: ModuleInput; session: Session; entry: string }> {
+  sql = statementText(sql);
   const session = await Session.for(dirname(path));
   let outcome = await session.analyze(sql);
   // A statement the database refuses may have been analyzed against a schema read a few seconds

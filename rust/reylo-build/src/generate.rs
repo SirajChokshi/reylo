@@ -210,6 +210,8 @@ fn default_inputs(cwd: &Path) -> Result<Vec<String>, Error> {
 /// schema modules'.
 fn module(file: &Path, shown: &str, options: &mut BTreeMap<PathBuf, Options>) -> Result<crate::Generated, String> {
     let sql = std::fs::read_to_string(file).map_err(|e| format!("{shown}: cannot read it: {e}"))?;
+    // A file saved as UTF-8 with a byte order mark starts with U+FEFF, which is the encoding's mark and no part of the statement.
+    let sql = sql.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(sql);
     let package = package_dir(file);
     let (dialect, analysis) = analysis::analyze(&package, &sql).map_err(|message| format!("{shown}: {message}"))?;
     if let Some(diagnostics) = analysis["diagnostics"].as_array().filter(|d| !d.is_empty()) {

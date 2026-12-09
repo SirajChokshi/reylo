@@ -530,13 +530,18 @@ pub(crate) fn files(paths: &[String], cwd: &Path) -> Result<(Vec<Input>, Vec<Pat
     Ok((inputs, ignored))
 }
 
+/// A `.sql` file saved as UTF-8 with a byte order mark starts with U+FEFF, which is the encoding's mark and no part of the statement.
+fn without_bom(sql: String) -> String {
+    sql.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(sql)
+}
+
 /// The statements a path names: a file's text, every `.sql` file under a directory, or standard
 /// input; and into `ignored`, the files a directory's search left out because git ignores them.
 fn read_inputs(path: &str, cwd: &Path, ignored: &mut Vec<PathBuf>) -> Result<Vec<Input>, String> {
     if path == "-" {
         let mut sql = String::new();
         std::io::Read::read_to_string(&mut std::io::stdin(), &mut sql).map_err(|e| format!("cannot read standard input: {e}"))?;
-        return Ok(vec![Input { file: None, path: None, sql }]);
+        return Ok(vec![Input { file: None, path: None, sql: without_bom(sql) }]);
     }
     let found = reylo_build::files::sql_files(path, cwd)?;
     ignored.extend(found.ignored);
@@ -544,7 +549,7 @@ fn read_inputs(path: &str, cwd: &Path, ignored: &mut Vec<PathBuf>) -> Result<Vec
         .files
         .into_iter()
         .map(|file| {
-            let sql = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", shown(cwd, &file)))?;
+            let sql = without_bom(std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", shown(cwd, &file)))?);
             Ok(Input { file: Some(shown(cwd, &file)), path: Some(cwd.join(&file)), sql })
         })
         .collect()

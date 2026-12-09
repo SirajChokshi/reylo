@@ -264,7 +264,7 @@ async fn run_all(
     for path in sql_paths {
         let rel = shown(&project.root, path);
         let raw = match std::fs::read_to_string(path) {
-            Ok(text) => text,
+            Ok(text) => text.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(text),
             Err(e) => {
                 eprintln!("{} cannot read {rel}: {e}", paint("bold red", "✗"));
                 has_errors = true;
