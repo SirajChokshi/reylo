@@ -37,7 +37,7 @@ export const reylo: Tool = {
         const params = a.params.map((q) => ({ ...readTsType(param(q)), nullable: !!q.nullable }));
         const columns = a.columns.map((c) => ({ name: c.name, ...readTsType(column(c)), nullable: !!c.nullable }));
         const shown = {
-          params: a.params.length ? `{ ${a.params.map((q) => `${ident(q.name)}${q.nullable || q.optional ? "?" : ""}: ${param(q)}`).join("; ")} }` : "Record<never, never>",
+          params: a.params.length ? `{ ${a.params.map((q) => `${ident(q.name)}${q.nullable || q.optional ? "?" : ""}: ${param(q)}`).join("; ")} }` : "Record<string, never>",
           row: a.columns.length ? `{ ${a.columns.map((c) => `${ident(c.name)}: ${column(c)}`).join("; ")} }` : "never",
         };
         answers[s.key] = { ok: true, params, columns, cardinality: CARD[a.cardinality] ?? null, shown };

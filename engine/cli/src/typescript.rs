@@ -45,7 +45,7 @@ impl Printed {
 pub fn printed(analysis: &Value, dialect: Dialect, codecs: &Value, allow_nested_arrays: bool) -> Printed {
     let types = module_types(analysis, dialect, codecs, allow_nested_arrays && dialect == Dialect::Postgres);
     Printed {
-        params: (types.params != "Record<never, never>").then(|| format_type(&types.params, WIDTH)),
+        params: (types.params != "Record<string, never>").then(|| format_type(&types.params, WIDTH)),
         returns: format_type(&if types.analyzed { result_type(&types.row, &types.cardinality) } else { "unknown".to_string() }, WIDTH),
     }
 }
@@ -1243,7 +1243,7 @@ fn module_types(written: &Value, dialect: Dialect, codecs: &Value, allow_nested_
     } else {
         object_type(&column_types)
     };
-    ModuleTypes { params: if param_types.is_empty() { "Record<never, never>".into() } else { object_type(&param_types) }, row, cardinality, analyzed: true }
+    ModuleTypes { params: if param_types.is_empty() { "Record<string, never>".into() } else { object_type(&param_types) }, row, cardinality, analyzed: true }
 }
 
 fn with_type(slot: &Value, ty: Value) -> Value {

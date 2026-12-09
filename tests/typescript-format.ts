@@ -24,7 +24,7 @@ function laidOut(type: string): string {
  */
 export function typescriptText(params: string, row: string, cardinality: string): string {
   const returns = laidOut(params === "unknown" ? "unknown" : resultType(row, cardinality));
-  return `${params === "Record<never, never>" ? "" : `type Params = ${laidOut(params)};\n`}type Returns = ${returns};\n`;
+  return `${params === "Record<string, never>" ? "" : `type Params = ${laidOut(params)};\n`}type Returns = ${returns};\n`;
 }
 
 /** The text for a statement's analysis, or for one the engine could not analyze. */

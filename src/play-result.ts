@@ -41,7 +41,7 @@ export function playResult(
     const types = moduleTypes(sql, outcome.analysis, dialect, outcome.lexed, options.strictParams ?? true, undefined, undefined, options.allowNestedArrays ?? false);
     return {
       sql,
-      ...(types.params === "Record<never, never>" ? {} : { params: formatType(types.params, width) }),
+      ...(types.params === "Record<string, never>" ? {} : { params: formatType(types.params, width) }),
       // Only a statement the engine could not analyze has Params of `unknown`, and resolves to `unknown`; an analyzed Row of `unknown`, a column of no name and no type, is the element of the cardinality.
       returns: formatType(types.params === "unknown" ? "unknown" : resultType(types.row, types.cardinality), width),
       element: formatType(types.row, width),

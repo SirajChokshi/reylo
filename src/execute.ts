@@ -813,7 +813,13 @@ async function executeAsync(c: AnyClient | null | undefined, query: QueryModule,
 // array, which `run` took in the order of `params` from 2026-10-03, was dropped on 2026-10-20
 // (wiki/design.md §9), so the call says which key each value binds.
 function checkParams(query: QueryModule, input: unknown): asserts input is Record<string, unknown> {
-  if (input !== null && typeof input === "object" && !Array.isArray(input)) return;
+  if (input !== null && typeof input === "object" && !Array.isArray(input)) {
+    // A statement with no parameters takes none: an object with a key in it was meant for a
+    // parameter, and running the statement without it would answer a different question.
+    const extra = query.params.length ? [] : Object.keys(input);
+    if (extra.length === 0) return;
+    throw new ParameterError(`This statement takes no parameters; got ${extra.map((key) => JSON.stringify(key)).join(", ")}. Leave them out.`);
+  }
   const keys = query.params.map((name) => `${/^(?:[A-Za-z_$][\w$]*|\d+)$/.test(name) ? name : JSON.stringify(name)}: ...`);
   const takes = keys.length ? `This statement takes { ${keys.join(", ")} }.` : "This statement takes none: leave them out.";
   throw new ParameterError(`The parameters must be an object keyed by parameter name, or by number for positional placeholders ({ 1: ..., 2: ... }); got ${Array.isArray(input) ? "an array" : String(input)}. ${takes}`);
