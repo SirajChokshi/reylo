@@ -9,11 +9,32 @@
 // turns that check off and runs the same one with the flag in `compiler.runAfterProductionCompile`,
 // which runs under Turbopack and webpack alike, after the compile and before Next's own type check
 // and the prerender (wiki/nextjs.md).
-import { spawn } from "node:child_process";
+//
+// webpack reads the tsconfig for its `paths` through `tsc --showConfig`, again without the flag,
+// and a TypeScript later than 7.1.0-dev.20261118.1 refuses that on a tsconfig with content mappers
+// (TS18068), which stops `next build --webpack` and `next dev --webpack` before they compile. So
+// the wrapper adds the flag to that one call, through the `child_process.spawn` Next's launcher of
+// `tsc` looks up on each call.
+import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { rule } from "./webpack.ts";
+
+let showConfigTakesTheFlag = false;
+
+function letShowConfigReadContentMappers(): void {
+  if (showConfigTakesTheFlag) return;
+  showConfigTakesTheFlag = true;
+  // Next's launcher holds the CommonJS module and reads `spawn` off it on each call, so the
+  // replacement reaches a launcher loaded before or after this.
+  const processes: { spawn: (command: string, args?: readonly string[], options?: object) => ChildProcess } = createRequire(import.meta.url)("node:child_process");
+  const spawn = processes.spawn;
+  processes.spawn = (command, args, options) => {
+    const reads = Array.isArray(args) && args.includes("--showConfig") && !args.includes("--runExternalCode") && args.some((arg) => /[\\/]typescript[\\/](bin|lib)[\\/]tsc\.js$/.test(arg));
+    return spawn(command, reads ? [...args, "--runExternalCode"] : args, options);
+  };
+}
 
 type AfterCompile = (metadata: { projectDir: string; distDir: string }) => Promise<void>;
 
@@ -38,6 +59,7 @@ type NextConfig = object & {
 const PLACEHOLDER_RULES = Object.fromEntries(["embedded-migrations.js", "embedded-migrations.ts"].map((name) => [name, { condition: { not: "browser" }, loaders: ["reylo/turbopack"] }]));
 
 export function withReylo<Config extends NextConfig>(config: Config = {} as Config): Config {
+  letShowConfigReadContentMappers();
   const { typescript, turbopack, webpack, compiler, transpilePackages, serverExternalPackages } = config;
   // A project that turned Next's type check off has turned Reylo's off with it.
   const check = !typescript?.ignoreBuildErrors;
