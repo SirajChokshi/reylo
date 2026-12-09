@@ -3189,26 +3189,14 @@ impl<'a> Engine<'a> {
                     },
                     infer::SetKind::Except => l.nullable_items,
                 });
-                let innermost = left.columns.iter().zip(&right.columns).map(|(l, r)| match set.kind {
-                    infer::SetKind::Union => match (l.innermost_items, r.innermost_items) {
-                        (Some(true), _) | (_, Some(true)) => Some(true),
-                        (Some(false), Some(false)) => Some(false),
-                        _ => None,
-                    },
-                    infer::SetKind::Intersect => match (l.innermost_items, r.innermost_items) {
-                        (Some(false), _) | (_, Some(false)) => Some(false),
-                        (Some(true), _) | (_, Some(true)) => Some(true),
-                        _ => None,
-                    },
-                    infer::SetKind::Except => l.innermost_items,
-                });
                 // An arm's nesting holds where both arms' agree, and an EXCEPT's is its left arm's.
                 let nested = left.columns.iter().zip(&right.columns).map(|(l, r)| match set.kind {
                     infer::SetKind::Except => l.nested,
                     _ if l.nested == r.nested => l.nested,
                     _ => None,
                 });
-                facts.into_iter().zip(items).zip(nested).zip(innermost).map(|(((f, items), nested), innermost)| Some((f.non_null, items, nested, innermost))).collect()
+                // A set operation's arrays come from either arm, so nothing is said of the elements of the arrays they collect.
+                facts.into_iter().zip(items).zip(nested).map(|((f, items), nested)| Some((f.non_null, items, nested, None))).collect()
             }
             None => {
                 let claims = plan.claims(described.columns.len());

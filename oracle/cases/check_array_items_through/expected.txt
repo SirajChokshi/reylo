@@ -1,12 +1,8 @@
 aggregated.sql: one () -> { tag_sets: text(¬NUL)[][]?, score_sets: int4[][]?, label_sets: text(¬NUL)[][]?, loose_sets: text(¬NUL)?[][]?, other_sets: text(¬NUL)?[][]? }
-aggregated_distinct.sql: one () -> { tag_sets: {text(¬NUL)[]}? }
-aggregated_grouped.sql: many () -> { id: int4, tag_sets: text(¬NUL)[][] } key (id)
 aggregated_shadowed.sql: one () -> { tag_sets: text(¬NUL)?[][]? }
 unnested_beside.sql: many () -> { tag: text(¬NUL)?, loose: text(¬NUL)? }
-unnested_domain.sql: many () -> { label: text(¬NUL) }
 unnested_from.sql: many () -> { tag: text(¬NUL), score: int4 }
-unnested_scores.sql: many () -> { score: int4 }
+unnested_other.sql: many () -> { other: text(¬NUL)? }
 unnested_shadowed.sql: many () -> { tag: text(¬NUL)? }
 unnested_tags.sql: many () -> { tag: text(¬NUL) }
-unnested_unchecked.sql: many () -> { loose: text(¬NUL)?, other: text(¬NUL)? }
-unnested_where.sql: many () -> { tag: text(¬NUL) }
+unnested_unchecked.sql: many () -> { loose: text(¬NUL)? }
