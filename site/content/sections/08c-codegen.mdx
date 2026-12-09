@@ -22,11 +22,11 @@ src/
       list-posts.sql  listPosts
 ```
 
-Import the queries from that file:
+Import the queries from that file, by the `.js` name `tsc` and Node resolve to it, which generate writes beside it:
 
 ```ts
 import postgres from "postgres";
-import { getUser } from "./queries.ts";
+import { getUser } from "./queries.js";
 
 const db = postgres(process.env.DATABASE_URL);
 const user = await getUser.run(db, { id: 1 });
@@ -39,7 +39,7 @@ The file needs no TypeScript 7.1, content mapper, bundler plugin or preload. It 
 Each export's parameter and row types are on its name:
 
 ```ts
-import { getUser } from "./queries.ts";
+import { getUser } from "./queries.js";
 
 const params: getUser.Params = { id: 1 };
 const user: getUser.Row | null = await getUser.run(db, params);
