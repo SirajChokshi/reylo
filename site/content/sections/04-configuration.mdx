@@ -19,7 +19,7 @@ sqlcommenter: true
 dir: reylo
 ```
 
-Reylo uses the nearest `package.json` at or above the directory it runs in. One in your home directory doesn't count.
+Reylo uses the nearest `package.json` at or above the directory it runs in. One in your home directory doesn't count. A `.sql` file is read with the project file of the package that holds it. So `reylo analyze` from a workspace root reads each package's files with that package's settings.
 
 ## `direct_url`
 
