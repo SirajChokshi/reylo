@@ -1,0 +1,1 @@
+-- An integer literal past ±(2^53 - 1), which a JavaScript number cannot hold exactly, is a 64-bit integer, read as a bigint. One within that range stays an integer, read as a number. A decimal literal past 2^63 - 1 is a REAL.

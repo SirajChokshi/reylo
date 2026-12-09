@@ -388,6 +388,12 @@ fn run(sql: &str, lexed: &Lexed, ddl: &[String], extras: &Extras, marked: &[Stri
                 Some(Some(written)) => reylo_engine_core::literal::narrow(&ty, written).unwrap_or(ty),
                 _ => ty,
             };
+            // An integer a JavaScript number cannot hold exactly comes back as a bigint, the
+            // representation a BIGINT column's integer uses, so the literal is read as one.
+            let ty = match literals.get(i) {
+                Some(Some(written)) if written.iter().any(past_safe_integer) => wide_literal(ty),
+                _ => ty,
+            };
             Column::new(name, ty, !fact.non_null)
         })
         .collect();
@@ -1047,6 +1053,66 @@ fn values_type(values: &[(&Node, &Fact)]) -> Ty {
         return Ty::Unknown;
     }
     shared(&valued)
+}
+
+/// The type `coalesce` or `ifnull` hands back. A parameter is a value of no type of its own until
+/// the statement gives it one, and the type it takes is the other arguments'. A parameter that
+/// cannot be NULL is the value returned, so later arguments are not reached, and its type is still
+/// the one those arguments give it: `coalesce(:x, 'none')` is the text `'none'` is.
+fn coalesce_type(n: &Node, args: &[Fact]) -> Ty {
+    let reached = reached(args);
+    let facts: Vec<Fact> = reached
+        .iter()
+        .enumerate()
+        .map(|(i, fact)| {
+            if !n.args.get(i).is_some_and(|a| a.op == "variable" && matches!(fact.ty, Ty::Unknown)) {
+                return fact.clone();
+            }
+            let others: Vec<&Fact> = args.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, other)| other).collect();
+            let ty = shared(&others);
+            if matches!(ty, Ty::Unknown) { fact.clone() } else { Fact { ty, non_null: fact.non_null } }
+        })
+        .collect();
+    let values: Vec<(&Node, &Fact)> = n.args.iter().zip(&facts).collect();
+    values_type(&values)
+}
+
+/// The type of a value that is a parameter's own, when the parameter takes the type `other` gives it.
+fn parameter_value_type(arg: &Node, fact: &Fact, other: Option<&Fact>) -> Ty {
+    if arg.op == "variable" && matches!(fact.ty, Ty::Unknown) {
+        if let Some(other) = other.filter(|o| !matches!(o.ty, Ty::Unknown)) {
+            return other.ty.clone();
+        }
+    }
+    fact.ty.clone()
+}
+
+/// Whether a written integer is past ±(2^53 - 1), which a JavaScript number cannot hold exactly.
+fn past_safe_integer(literal: &reylo_engine_core::literal::Literal) -> bool {
+    let reylo_engine_core::literal::Literal::Number(text) = literal else { return false };
+    let text = text.replace('_', "");
+    let value = if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        let Ok(v) = u64::from_str_radix(hex, 16) else { return false };
+        // A hexadecimal literal of up to 64 bits is an INTEGER; one of 64 bits is signed.
+        if v > i64::MAX as u64 { (v as i64) as i128 } else { v as i128 }
+    } else if let Ok(v) = text.parse::<i128>() {
+        v
+    } else {
+        return false;
+    };
+    value > 9_007_199_254_740_991 || value < -9_007_199_254_740_991
+}
+
+/// An integer literal past ±(2^53 - 1), as the BIGINT a 64-bit integer is read as.
+fn wide_literal(ty: Type) -> Type {
+    match ty.kind {
+        Kind::Integer(_) => ty.named("BIGINT"),
+        Kind::Enum(mut e) if matches!(e.ty.kind, Kind::Integer(_)) => {
+            *e.ty = e.ty.named("BIGINT");
+            Type { kind: Kind::Enum(e), label: ty.label, comment: ty.comment, title: ty.title }
+        }
+        _ => ty,
+    }
 }
 
 /// Whether a type is JSON a constructor built, which SQLite returns as text.
@@ -2127,8 +2193,9 @@ impl Analyzer<'_> {
         match name {
             // An argument after one that is never NULL is never reached: `coalesce((select
             // json_group_array(…) …), '[]')` is the array.
-            "coalesce" | "ifnull" => Fact { ty: values_type(&n.args.iter().zip(reached(args)).collect::<Vec<_>>()), non_null: args.iter().any(|a| a.non_null) },
-            "nullif" => Fact { ty: first.ty.clone(), non_null: false },
+            "coalesce" | "ifnull" => Fact { ty: coalesce_type(n, args), non_null: args.iter().any(|a| a.non_null) },
+            // `nullif` hands back its first argument, whose type a parameter takes from the other.
+            "nullif" => Fact { ty: n.args.first().map(|a| parameter_value_type(a, &first, args.get(1))).unwrap_or_else(|| first.ty.clone()), non_null: false },
             // `iif(c1, v1, c2, v2, …, else)`: NULL where no condition holds and there is no ELSE,
             // an even count of arguments.
             "iif" | "if" => {
@@ -2809,7 +2876,12 @@ impl Analyzer<'_> {
                 fill(&item.expr, &target, item.column.as_deref());
                 self.walk(&item.expr, Ctx::Typed(target), &scope, &mut found);
             }
-            if let Some(w) = &dml.where_ {
+            // An UPDATE ... FROM resolves its WHERE on the SELECT SQLite builds for it, whose
+            // FROM holds the target and the FROM's tables. The UPDATE's own WHERE is not resolved,
+            // so a parameter compared with one of those columns takes its type from this SELECT.
+            if let Some(sel) = &t.update_from {
+                self.walk_select(sel, &scope, &[], &mut found);
+            } else if let Some(w) = &dml.where_ {
                 self.walk(w, Ctx::Bool, &scope, &mut found);
             }
             for w in dml.upserts.iter().filter_map(|u| u.where_.as_ref()) {

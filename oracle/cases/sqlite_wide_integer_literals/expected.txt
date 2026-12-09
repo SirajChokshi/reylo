@@ -1,0 +1,5 @@
+arms.sql: many () -> { n: BIGINT(9007199254740993 | 1) }
+cased.sql: one () -> { n: BIGINT(9007199254740993 | 1) }
+hex.sql: one () -> { past: BIGINT, minus_one: int64 }
+literals.sql: one () -> { past: BIGINT(9007199254740993), edge: BIGINT(9007199254740992), safe: int64(9007199254740991), below: BIGINT(-9007199254740993), safe_below: int64(-9007199254740991), max: BIGINT(9223372036854775807), one: int64(1) }
+negated.sql: one () -> { n: BIGINT(-9007199254740993), p: BIGINT(9007199254740993), s: BIGINT(9007199254740993) }

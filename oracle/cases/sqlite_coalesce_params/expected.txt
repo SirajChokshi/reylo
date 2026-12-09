@@ -1,0 +1,6 @@
+column.sql: many (x: text(UTF-8, ill-formed)) -> { v: text(UTF-8, ill-formed) }
+ifnull.sql: one (x: text(UTF-8, ill-formed)) -> { v: text(UTF-8, ill-formed) }
+integer.sql: one (x: int64) -> { v: int64 }
+later.sql: one (x: text(UTF-8, ill-formed)) -> { v: text(UTF-8, ill-formed) }
+nullif.sql: one (x: text(UTF-8, ill-formed)) -> { v: text(UTF-8, ill-formed)? }
+text.sql: one (x: text(UTF-8, ill-formed)) -> { v: text(UTF-8, ill-formed) }

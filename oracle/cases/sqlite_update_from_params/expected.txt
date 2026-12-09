@@ -1,0 +1,4 @@
+compared.sql: many (id: int64) -> { id: INTEGER, views: INTEGER(int64 | float(11,52) | text(UTF-8, ill-formed) | bytes) }
+joined.sql: many (name: text(UTF-8, ill-formed)) -> { id: INTEGER }
+named.sql: many (name: text(UTF-8, ill-formed)) -> { id: INTEGER }
+target.sql: many (id: int64) -> { id: INTEGER }
