@@ -233,6 +233,15 @@ await esbuild.build({
 });
 ```
 
+If you bundle a CommonJS driver like `pg` or `mysql2` as ESM, provide `require` in a banner:
+
+```js
+// fixes: Dynamic require of "events" is not supported
+banner: {
+  js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);',
+},
+```
+
 See the complete working project in [`examples/esbuild`](https://github.com/reylosql/reylo/tree/main/examples/esbuild).
 
 </Tab>
