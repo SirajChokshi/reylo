@@ -61,18 +61,43 @@ direct_url: postgres:///?host=${PGHOST}&user=${PGUSER}&password=${PGPASSWORD}&db
 
 A variable goes into the URL as written. Percent-encode a URL password, and keep it in a variable of its own.
 
-Encode these characters in the password:
+Encode every character except a letter or a digit. A hyphen or a period may stay as it is. An underscore or a tilde may stay as it is too.
 
-- `%`, as `%25`
-- `@`, as `%40`
-- `/`, as `%2F`
-- `:`, as `%3A`
-- `?`, as `%3F`
-- `#`, as `%23`
-- `&`, as `%26`
-- a space, as `%20`
+The printable characters to encode:
 
-Encode every other character the same way. A letter or a digit may stay as it is. So may a hyphen, a period, an underscore, or a tilde.
+| Character | Encoded |
+| --- | --- |
+| space | `%20` |
+| `!` | `%21` |
+| `"` | `%22` |
+| `#` | `%23` |
+| `$` | `%24` |
+| `%` | `%25` |
+| `&` | `%26` |
+| `'` | `%27` |
+| `(` | `%28` |
+| `)` | `%29` |
+| `*` | `%2A` |
+| `+` | `%2B` |
+| `,` | `%2C` |
+| `/` | `%2F` |
+| `:` | `%3A` |
+| `;` | `%3B` |
+| `<` | `%3C` |
+| `=` | `%3D` |
+| `>` | `%3E` |
+| `?` | `%3F` |
+| `@` | `%40` |
+| `[` | `%5B` |
+| `\` | `%5C` |
+| `]` | `%5D` |
+| `^` | `%5E` |
+| `` ` `` | `%60` |
+| `{` | `%7B` |
+| `\|` | `%7C` |
+| `}` | `%7D` |
+
+Encode a control character, and any character outside ASCII, as its UTF-8 bytes.
 
 ```yaml title=".reylo.yaml"
 # DB_PASSWORD holds p%40ss%2Fw%3A%3Frd%20x, for the password p@ss/w:?rd x
