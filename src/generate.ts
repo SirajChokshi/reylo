@@ -240,8 +240,9 @@ async function isQueryFile(file: string): Promise<boolean> {
     const outcome = await (await Session.for(dirname(file))).analyze(sql);
     if (!outcome.ok) return true;
     const { analysis } = outcome;
-    if (analysis.diagnostics.some((d) => d.message.includes("holds several") || d.message.includes("leave it out of the type check"))) return false;
-    return analysis.kind !== "other" || analysis.diagnostics.length > 0;
+    // Code 10 is the refusal of a file that holds several statements.
+    if (analysis.diagnostics.some((d) => d.code === 10) || analysis.kind === "other") return false;
+    return !analysis.diagnostics.some((d) => d.message.includes("leave it out of the type check"));
   } catch {
     return true;
   }
