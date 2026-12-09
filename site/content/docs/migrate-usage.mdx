@@ -171,7 +171,9 @@ create table app.repos (
 );
 ```
 
-Running `reylo migrate dev` or `reylo migrate lock` records `schemas: [app]` in `reylo/reylo.lock`. When the first migration creates `app`, the history table lives at `app.__reylo_migrations`, letting multiple Reylo projects share one database.
+Running `reylo migrate dev` or `reylo migrate lock` records `schemas: [app]` in `reylo/reylo.lock`. When the first migration creates `app`, the history table lives at `app.__reylo_migrations`, letting multiple Reylo projects share one database. Development keeps it there too.
+
+A second project started on that database with `migrate init` is refused while the first project's history holds other migrations. Give the second project a schema of its own with `migrate init --schema`.
 
 To adopt one schema on a shared database, or move an existing project out of `public`:
 

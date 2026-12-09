@@ -697,6 +697,57 @@ async fn make_history_in_run(db: &mut Db) -> Result<(), Error> {
     make_history(db, &current).await
 }
 
+/// Moves a development database's history, while it holds no row, into the schema a deploy keeps it
+/// in: the one [`history_home_of`] names for the schemas the database's own objects now use, once the
+/// first migration has made them. Development makes the table before its first migration runs, when
+/// the lock records no schemas yet, so it starts in the connection's first schema. One that holds a
+/// row stays where it was made, as a project moved out of `public` keeps its history there. Left
+/// where it is, too, where the schemas use the connection's first schema, where another history
+/// already holds that place, and where the role may not move it.
+async fn place_development_history(db: &mut Db) -> Result<(), Error> {
+    if !has_history(db).await? {
+        return Ok(());
+    }
+    let history = history_table(db).await?;
+    if !db.rows(&format!("select 1 as one from {history} limit 1")).await?.is_empty() {
+        return Ok(());
+    }
+    let Some(schemas) = crate::catalog::owned_schemas(db).await? else { return Ok(()) };
+    if schemas.is_empty() {
+        return Ok(());
+    }
+    // Where it was made is a schema the migrations use, as `public` is for a project whose tables
+    // are there, so it stays.
+    let inside = schemas.iter().map(|s| crate::db::literal(s)).collect::<Vec<_>>().join(", ");
+    let stays = db.rows(&format!("select 1 as one from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.oid = to_regclass({}) and n.nspname in ({inside})", history_text(&history))).await?;
+    if !stays.is_empty() {
+        return Ok(());
+    }
+    let (home, there) = history_home_of(db, &schemas).await?;
+    if !there || home == history || home == HISTORY_TABLE {
+        return Ok(());
+    }
+    if db.rows(&format!("select to_regclass({}) is not null as taken", history_text(&home))).await?.first().is_some_and(|r| r.flag("taken")) {
+        return Ok(());
+    }
+    // The schema the home names, which the history is moved into: the one whose qualified name is the home.
+    let target = db
+        .rows(&format!(
+            "select format('%I', n.nspname) as s, (pg_has_role(c.relowner, 'USAGE') and has_schema_privilege(n.oid, 'CREATE'))::text as may
+             from pg_class c, pg_namespace n where c.oid = to_regclass({}) and format('%I.%I', n.nspname, '{HISTORY_TABLE}') = {}",
+            history_text(&history),
+            crate::db::literal(&home)
+        ))
+        .await?;
+    let Some(t) = target.first() else { return Ok(()) };
+    if t.text("may") != "true" {
+        return Ok(());
+    }
+    let schema = t.text("s").to_string();
+    db.exec(&format!("alter table {history} set schema {schema}")).await?;
+    Ok(())
+}
+
 /// The history table's name as a string `to_regclass` reads, whatever `standard_conforming_strings`
 /// says of a backslash in it.
 fn history_text(history: &str) -> String {
@@ -1659,6 +1710,11 @@ async fn unchanged_since_cut_off(db: &mut Db, stored: &str) -> bool {
 /// where its run reads the fingerprint.
 async fn insert_row(db: &mut Db, m: &Migration, applied: bool, mark: Option<&str>) -> Result<(), Error> {
     let d = db.dialect();
+    // A development run makes the history before its first migration runs, when the schemas the
+    // migrations use aren't known yet, so the first row moves it where they keep it.
+    if d == Dialect::Postgres && crate::exclude::owned().store.is_none() {
+        place_development_history(db).await?;
+    }
     let history = history_table(db).await?;
     let at = if applied { now_sql(d, &history) } else { "null".to_string() };
     let stamp = if mark.is_some() { db.param(3) } else { "null".to_string() };
@@ -2078,12 +2134,23 @@ async fn run_once(db: &mut Db, m: &Migration, record: Option<&SchemaStamp>, appl
         };
         // The project's history, which a migration's `drop schema … cascade` would take with it, and
         // the record of every migration this database ran with it: the run would then make a new one.
-        let history = if inside.is_some() { found_history(db).await? } else { None };
+        // Development keeps the history in the project's schema too, where a `drop schema … cascade`
+        // would take it: the one table there, by its oid, since its name goes with it.
+        let development = if inside.is_none() && d == Dialect::Postgres && record.is_some() && has_history(db).await? {
+            let name = history_table(db).await?;
+            db.rows(&format!("select to_regclass({})::oid::text as oid", history_text(&name))).await?.first().map(|r| (name, r.text("oid").to_string()))
+        } else {
+            None
+        };
+        let history = if inside.is_some() { found_history(db).await? } else { development.as_ref().map(|(name, _)| name.clone()) };
         db.script_or_wait(&m.sql).await?;
-        if let Some(history) = &history {
-            if found_history(db).await?.is_none() {
-                return Err(Ran::Failed(Error::new(format!("{} drops {history}, the project's history: move it into a schema the migrations keep first (alter table {history} set schema <schema>), which keeps it the project's", m.name))));
-            }
+        let dropped = match (&development, inside.is_some()) {
+            (_, true) if history.is_some() => found_history(db).await?.is_none(),
+            (Some((_, oid)), false) => db.rows(&format!("select exists (select 1 from pg_class where oid = {oid}::oid) as ok")).await?.first().is_none_or(|r| !r.flag("ok")),
+            _ => false,
+        };
+        if let (Some(history), true) = (&history, dropped) {
+            return Err(Ran::Failed(Error::new(format!("{} drops {history}, the project's history: move it into a schema the migrations keep first (alter table {history} set schema <schema>), which keeps it the project's", m.name))));
         }
         if let (Some(inside), false) = (&inside, before.is_empty()) {
             let after: std::collections::HashSet<String> = dependents_outside(db, &objects_in(inside), inside).await?.into_iter().map(|(k, _)| k).collect();
@@ -9284,6 +9351,19 @@ async fn history_push_locked(db: &mut Db, server: &mut Server, opts: &Options, i
     problems.extend(missing_dir(opts, &before_rows));
     if !problems.is_empty() {
         return Ok(refuse(&problems, log));
+    }
+    // init records init.sql over the history it finds. One that already holds migrations other than
+    // this init.sql is another project's, or this one's from before it was started again, and
+    // recording over it would leave that project's next run rewinding what it never ran.
+    if init {
+        let text = files.iter().find(|f| f.name == INIT).map(|f| f.sql.as_str()).unwrap_or("");
+        if before_rows.iter().any(|r| r.applied && (r.name != INIT || !same_statements(&r.sql, text, d))) {
+            let history = history_table(db).await?;
+            let problem = Problem::new("another-projects-history", format!("{history} holds migrations another project recorded"))
+                .note("Recording init.sql there would replace them, and the project that ran them would rewind what it never ran.")
+                .fix("To start a project of its own on this database, give it a schema of its own", &["reylo migrate init --schema <schema>"]);
+            return Ok(refuse(&[problem], log));
+        }
     }
     // The history is the lock's; its drafts are development's alone.
     let problems: Vec<Problem> = lock_problems(opts, &files).into_iter().filter(|p| !p.is_drafts()).collect();
