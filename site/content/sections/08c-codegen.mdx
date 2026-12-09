@@ -36,7 +36,7 @@ The file needs no TypeScript 7.1, content mapper, bundler plugin or preload. It 
 
 ### Types
 
-Each export's parameter and row types are on its name:
+Each export's parameter and row types are on its name, read from the project's database. With no database URL, they come from `reylo/.cache/`, and only while every database it analyzed the query against agrees on them: where they differ, the command refuses and writes nothing, since none of them is known to be the project's.
 
 ```ts
 import { getUser } from "./queries.ts";

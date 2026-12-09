@@ -179,7 +179,7 @@ export class Session {
    * statement, then by the server. Two databases keep an entry each, and one whose schema matches
    * reads the other's (`#sameSchema`), so a fresh database built by the same migrations analyzes
    * nothing again. A session that cannot reach its database reads its own entry all the same, and
-   * one with no URL the newest of any server's (`#offlineEntry`), each saying so (`#unverified`).
+   * one with no URL the newest of any server's (`#offlineEntry`), unless the servers' analyses differ, each saying so (`#unverified`).
    */
   entryFile(sql: string): string {
     return join(this.project.cache, "queries", `${this.#statementKey(sql)}-${sha256(this.#server()).slice(0, 16)}.json`);
@@ -218,6 +218,23 @@ export class Session {
       if (other && (!newest || (other.at ?? -Infinity) > (newest.entry.at ?? -Infinity))) newest = { file, entry: other };
     }
     return newest;
+  }
+
+  /** Whether `reylo/.cache/` holds an analysis of the statement, from any database, that is not `entry`'s. */
+  #analysesDiffer(sql: string, entry: Entry): boolean {
+    const dir = join(this.project.cache, "queries");
+    const prefix = `${this.#statementKey(sql)}-`;
+    let names: string[];
+    try {
+      names = readdirSync(dir).filter((n) => n.startsWith(prefix) && n.endsWith(".json"));
+    } catch {
+      return false;
+    }
+    const own = JSON.stringify(entry.analysis);
+    return names.some((name) => {
+      const other = readEntry(join(dir, name));
+      return other !== undefined && JSON.stringify(other.analysis) !== own;
+    });
   }
 
   /** The file names `reylo/.cache/queries` holds of a statement, by its key. */
@@ -306,10 +323,14 @@ export class Session {
   async #analyze(sql: string, options: { force?: boolean; store?: boolean }): Promise<Outcome> {
     if (this.project.error) return { ok: false, message: this.project.error, code: DIAGNOSTIC.project };
     // With no URL, `reylo/.cache/` answers as it does where the database cannot be reached (the dialect
-    // is the one its entries record, src/project.ts), and a statement it lacks needs a URL.
+    // is the one its entries record, src/project.ts), and a statement it lacks needs a URL. No database
+    // is named then, so the one entry that answers is the one every database's agrees on: where two
+    // differ, the newest may be another database's analysis, and nothing tells which is the project's.
     if (!this.project.url) {
       const hit = this.#engine instanceof MissingEngine || options.force ? undefined : this.#offlineEntry(sql);
-      return hit ? { ok: true, analysis: hit.entry.analysis, source: "cache", entry: hit.file, unverified: this.#unverified(hit.entry) } : { ok: false, message: this.project.missingUrl, code: DIAGNOSTIC.noDatabase };
+      if (!hit) return { ok: false, message: this.project.missingUrl, code: DIAGNOSTIC.noDatabase };
+      if (this.#analysesDiffer(sql, hit.entry)) return { ok: false, message: `${this.project.missingUrl} ${this.#cacheName()} holds analyses of this statement that differ between databases, so none of them is known to be the project's.`, code: DIAGNOSTIC.noDatabase };
+      return { ok: true, analysis: hit.entry.analysis, source: "cache", entry: hit.file, unverified: this.#unverified(hit.entry) };
     }
     // The URL names the database, whose engine reylo has to be able to run.
     const engine = this.#engine;
