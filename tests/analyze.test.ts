@@ -812,6 +812,17 @@ test("a build fails on a statement the database refuses, at its line and column 
   }
 });
 
+test("a build fails on a file that does not hold one statement, none or several, as the type check reports it", async () => {
+  const { root, env } = project();
+  writeFileSync(join(root, ".env"), `DATABASE_URL=${env.DATABASE_URL}\n`);
+  try {
+    await assert.rejects(sqlModule(join(root, "empty.sql"), "-- later\n"), /empty\.sql:1:1: A typed \.sql file holds one statement and this one holds none/);
+    await assert.rejects(sqlModule(join(root, "two.sql"), "select 1;\nselect 2;\n"), /two\.sql:1:1: A typed \.sql file holds one statement and this one holds several/);
+  } finally {
+    for (const session of Session.opened()) await session.close();
+  }
+});
+
 test("a parameter written twice is an error at each later use, which the type check places and a build fails on; a with reads the value twice", async () => {
   const { root, env } = project();
   writeFileSync(join(root, ".env"), `DATABASE_URL=${env.DATABASE_URL}\n`);

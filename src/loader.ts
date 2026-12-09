@@ -25,9 +25,6 @@ export type SqlModule = {
   watched: string[];
 };
 
-/** The engine's error for a file that holds no statement (`no_statement` in engine/core/src/lex.rs), which is refused where a refused statement is. */
-const NO_STATEMENT = "A typed .sql file holds one statement and this one holds none: it is empty, or only comments and semicolons.";
-
 /** What the build steps of this process have said already: a build says once that it reads `reylo/.cache/` unchecked, however many modules it builds, by why it does. */
 const said = new Set<string>();
 
@@ -91,11 +88,10 @@ export async function moduleInputOf(path: string, sql: string, app: string | nul
   // So does a statement the database refuses (a misspelled column, a dropped table), at its line
   // and column, as the type check reports it: its module would run a statement nothing typed, with
   // no columns and any number of rows.
-  const refused = analysis.diagnostics.find((d) => d.code === DIAGNOSTIC.refused);
+  // So is a file that does not hold one statement, none or several: its module would run nothing,
+  // or only the first statement, and the type check already refuses it.
+  const refused = analysis.diagnostics.find((d) => d.code === DIAGNOSTIC.refused || d.code === DIAGNOSTIC.notOneStatement);
   if (refused) throw new Error(`${path}:${place(sql, refused.start)}: ${refused.message}`);
-  // A file with no statement is refused the same way: its module would run nothing and return no rows.
-  const none = analysis.diagnostics.find((d) => d.code === DIAGNOSTIC.notOneStatement && d.message === NO_STATEMENT);
-  if (none) throw new Error(`${path}:${place(sql, none.start)}: ${none.message}`);
   const dialect = session.project.dialect;
   // Each placeholder's place in the compiled statement, where a driver takes the statement in
   // pieces or with its values written in, or where the run time writes a number a driver would bind
