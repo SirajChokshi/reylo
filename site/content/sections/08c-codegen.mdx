@@ -10,6 +10,8 @@ Reylo can write your queries to one TypeScript file instead.
 npx reylo generate typescript 'src/queries/**/*.sql' --out src/queries.ts
 ```
 
+A directory or a glob leaves out migrations, `schema.sql`, and a `setup.sql` that is not one query. A file named outright is still read.
+
 Each `.sql` file becomes an export, named after the file in camelCase:
 
 ```text

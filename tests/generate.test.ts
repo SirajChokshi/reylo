@@ -244,6 +244,39 @@ test("Postgres: a codec's library is found where the module imports it, not only
   }
 });
 
+test("a directory's generate writes the queries and leaves out migrations, schema files and setup scripts", async () => {
+  const root = project(
+    {
+      "src/get_user.sql": "select id, name from users where id = :id\n",
+      "src/list_users.sql": "select id, name from users order by id\n",
+      "setup.sql": "create table users (id integer primary key, name text not null);\ninsert into users values (1, 'ada');\n",
+      "queries/setup.sql": "select name from users\n",
+      "reylo/schema.sql": "create table users (id integer primary key, name text not null);\n",
+      "reylo/migrations/init.sql": "create table users (id integer primary key, name text not null);\n",
+      "reylo/migrations/20261209050421_initial.sql": "alter table users add column bio text;\n",
+      "db/schema.sql": "create table posts (id integer primary key);\n",
+      "db/migrations/0001_posts.sql": "create table posts (id integer primary key);\n",
+      "tsconfig.json": JSON.stringify({ exclude: ["node_modules", "setup.sql", "reylo/**"] }),
+    },
+    { sqlite: SQLITE },
+  );
+  const r = reylo(root, ["generate", "typescript", ".", "--out", "src/all.ts"]);
+  assert.equal(r.status, 0, r.err);
+  const text = readFileSync(join(root, "src", "all.ts"), "utf8");
+  const glob = reylo(root, ["generate", "typescript", "**/*.sql", "--out", "src/glob.ts"]);
+  assert.equal(glob.status, 0, glob.err);
+  const globbed = readFileSync(join(root, "src", "glob.ts"), "utf8");
+  assert.deepEqual([...globbed.matchAll(/source: "([^"]+)"/g)].map((m) => m[1]), [...text.matchAll(/source: "([^"]+)"/g)].map((m) => m[1]));
+  assert.deepEqual([...text.matchAll(/source: "([^"]+)"/g)].map((m) => m[1]), ["src/get_user.sql", "src/list_users.sql", "queries/setup.sql"]);
+  const named = reylo(root, ["generate", "typescript", "setup.sql", "--out", "src/setup.ts"]);
+  assert.equal(named.status, 1);
+  assert.match(named.err, /setup\.sql:1:1: A typed \.sql file holds one statement and this one holds several/);
+  assert.equal(existsSync(join(root, "src", "setup.ts")), false);
+  const only = project({ "setup.sql": "create table users (id integer primary key);\n", "reylo/schema.sql": "create table users (id integer primary key);\n" }, { sqlite: SQLITE });
+  assert.deepEqual(await generate(["."], join(only, "all.ts"), only), { ok: false, errors: ["no query .sql file under ."] });
+  await closeSessions();
+});
+
 test("the help reylo generate typescript and reylo play print fits 80 columns, as the native commands' does", () => {
   for (const help of [GENERATE_TYPESCRIPT_USAGE, PLAY_USAGE]) for (const line of help.split("\n")) assert.ok([...line].length <= 80, `${JSON.stringify(line)} is wider than 80 columns`);
 });
