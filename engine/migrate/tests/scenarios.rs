@@ -1558,7 +1558,9 @@ async fn init_writes_and_records_the_baseline(mut p: P) {
     // A fresh database runs init.sql; the next migration applies on both.
     p.file("20261028100000_nick.sql", &format!("alter table users add column nick {text};"));
     let schema = std::fs::read_to_string(p.dir.join("schema.sql")).unwrap();
-    p.schema(&format!("{schema}\nalter table users add column nick {text};\n"));
+    // SQL Server runs an alter only outside a view's batch, which the dump ends with GO.
+    let go = if p.d == Dialect::Sqlserver { "GO\n" } else { "" };
+    p.schema(&format!("{schema}\n{go}alter table users add column nick {text};\n"));
     assert_eq!(p.migrate().await, 0, "{}", p.peek());
     let q = P::new(p.d).await.unwrap();
     p.url = q.url.clone();
