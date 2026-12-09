@@ -163,6 +163,40 @@ test("reylo generate typescript writes the drivers the package it is written int
   assert.equal(drivers(bare), "reylo.durableObjectDriver, reylo.syncSqliteDriver, reylo.libsqlDriver, reylo.d1Driver");
 });
 
+test("with no database URL, reylo generate typescript reads reylo/.cache/ only where its analyses agree, and never writes another database's types", () => {
+  const root = project({ "src/get_user.sql": "select id, name from users where id = :id\n" }, { sqlite: SQLITE });
+  const out = join(root, "src", "queries.ts");
+  const generate = () => reylo(root, ["generate", "typescript", "src/get_user.sql", "--out", "src/queries.ts"]);
+  assert.equal(generate().status, 0);
+  const own = readFileSync(out, "utf8");
+  assert.match(own, /\n  type Params = \{ id: number \};\n  type Row = \{ id: number; name: string \};\n/);
+  // With no URL, the one database analyzed is the project's, and its cached analysis is written.
+  writeFileSync(join(root, ".env"), "");
+  assert.equal(generate().status, 0);
+  assert.equal(readFileSync(out, "utf8"), own);
+  // Another database, whose users.id is text, analyzed after it.
+  const other = new DatabaseSync(join(root, "other.db"));
+  other.exec("create table users (id text primary key, name text not null)");
+  other.close();
+  writeFileSync(join(root, ".env"), "DATABASE_URL=file:./other.db\n");
+  assert.equal(generate().status, 0);
+  assert.match(readFileSync(out, "utf8"), /\n  type Params = \{ id: string \};\n/);
+  // With no URL again, the newest analysis is the other database's: refused, and nothing written.
+  writeFileSync(join(root, ".env"), "");
+  const before = readFileSync(out, "utf8");
+  const refused = generate();
+  assert.equal(refused.status, 1, refused.out);
+  assert.match(refused.err, /^✗ src\/get_user\.sql: No database URL: .*\. reylo\/\.cache holds analyses of this statement that differ between databases, so none of them is known to be the project's\.\n$/);
+  assert.equal(readFileSync(out, "utf8"), before);
+  // The project's database named again writes its own types, and with no URL once more, the cache still holds both.
+  writeFileSync(join(root, ".env"), "DATABASE_URL=file:./app.db\n");
+  assert.equal(generate().status, 0);
+  assert.equal(readFileSync(out, "utf8"), own);
+  writeFileSync(join(root, ".env"), "");
+  assert.equal(generate().status, 1);
+  assert.equal(readFileSync(out, "utf8"), own);
+});
+
 test("reylo generate typescript writes nothing where a name is taken twice or reserved, a statement fails, or the file is not its own", async () => {
   const root = project(
     {
