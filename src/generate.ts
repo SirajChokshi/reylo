@@ -237,24 +237,31 @@ async function isQueryFile(file: string): Promise<boolean> {
     return true;
   }
   try {
-    const outcome = await (await Session.for(dirname(file))).analyze(sql);
+    const session = await Session.for(dirname(file));
+    const outcome = await session.analyze(sql);
     if (!outcome.ok) return true;
     const { analysis } = outcome;
     // Code 10 is the refusal of a file that holds several statements. A command is kind `other`.
     // A refused statement has no kind: a query stays so generate reports its error, and a command is left out.
     if (analysis.diagnostics.some((d) => d.code === 10) || analysis.kind === "other") return false;
     if (analysis.kind !== undefined || analysis.diagnostics.length === 0) return true;
-    return queryStatement(sql);
+    return refusedQuery(sql, await session.lex(sql));
   } catch {
     return true;
   }
 }
 
-/** Whether `sql` starts as a query, by the statement kinds the analysis reads as one. */
-function queryStatement(sql: string): boolean {
-  const text = sql.replace(/^(?:\s+|\/\*[\s\S]*?\*\/|--[^\n]*(?:\n|$)|#[^\n]*(?:\n|$))*/, "");
-  if (text.startsWith("(")) return true;
-  const word = /^[A-Za-z]+/.exec(text)?.[0]?.toLowerCase();
+/** Whether a refused statement starts as a query, read past the comments the lexer already marked. */
+function refusedQuery(sql: string, lexed: Lexed): boolean {
+  let at = 0;
+  for (;;) {
+    while (at < sql.length && sql[at]!.trim() === "") at++;
+    const comment = lexed.opaque.find(([start, end]) => start === at && /^[-#/]/.test(sql.slice(start, end)));
+    if (!comment) break;
+    at = comment[1];
+  }
+  if (sql[at] === "(") return true;
+  const word = /^[A-Za-z]+/.exec(sql.slice(at))?.[0]?.toLowerCase();
   return word !== undefined && ["select", "with", "table", "values", "insert", "replace", "update", "delete", "merge"].includes(word);
 }
 
