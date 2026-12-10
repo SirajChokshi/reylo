@@ -28,7 +28,7 @@ import { lastOfEach, namesInResult, rowOf } from "./row.ts";
 import { bigInteger, coerce, DecodeError, describe, ParameterError, truth, utf8, withFraction, type Columns, type Kind } from "./values.ts";
 import { BUN_MYSQL, bunRows } from "./decode.ts";
 import { readMysqlError } from "./query-error.ts";
-import { driversOf, knexDriver, takeSignal, vectorParameter, type AbortSignal, type AnyClient as Client, type Bound, type DriverClient, type Marks, type QueryModule, type Runtime } from "./execute.ts";
+import { checkedOut, driversOf, knexDriver, takeSignal, vectorParameter, type AbortSignal, type AnyClient as Client, type Bound, type DriverClient, type Marks, type QueryModule, type Runtime } from "./execute.ts";
 import { bareName, isMysqlSet, type EngineType } from "./engine-type.ts";
 import type { SqlMode } from "./engine-core.ts";
 
@@ -362,13 +362,26 @@ export async function mysql2(m: AnyClient, text: string, values: unknown[], colu
   if (refusesPrepares.has(preparesKey(m))) {
     answer = await mysql2Query(m, text, marks, built, values, columns, signal);
   } else {
+    const options = { sql: text, ...mysql2Options(m, columns), ...proto, ...(signal ? { signal } : {}) };
+    // A pool keeps the prepared statement on the connection it lends, and the pool itself has no unprepare.
+    const pool = typeof m.getConnection === "function" && typeof m.release !== "function";
+    const conn: AnyClient = pool ? await checkedOut(m.getConnection(), signal, (c) => c.release()) : m;
     try {
-      // mysql2's `signal` option (sidorares/node-mysql2#4734) rejects a statement already sent the moment it aborts, so `takeSignal` passes it for one that writes nothing; a mysql2 without the option ignores it.
-      answer = await m.execute({ sql: text, ...mysql2Options(m, columns), ...proto, ...(signal ? { signal } : {}) }, values);
-    } catch (e) {
-      if (!isPrepareRefusal(e)) throw e;
-      refusesPrepares.add(preparesKey(m));
-      answer = await mysql2Query(m, text, marks, built, values, columns, signal);
+      // mysql2 keeps one prepared statement per SQL, and MySQL converts a later value to the result type the first execution gave it, so `select ?` of "abc" after a number is 0. unprepare closes that statement, so it waits until this connection's earlier runs have their answers.
+      try {
+        answer = await inTurn(conn.connection ?? conn, true, async (handed) => {
+          if (signal?.aborted) throw signal.reason;
+          if (typeof conn.unprepare === "function") conn.unprepare(options);
+          // mysql2's `signal` option (sidorares/node-mysql2#4734) rejects a statement already sent the moment it aborts, so `takeSignal` passes it for one that writes nothing; a mysql2 without the option ignores it.
+          return await handing(conn.execute(options, values), handed);
+        });
+      } catch (e) {
+        if (!isPrepareRefusal(e)) throw e;
+        refusesPrepares.add(preparesKey(m));
+        answer = await mysql2Query(conn, text, marks, built, values, columns, signal);
+      }
+    } finally {
+      if (pool) conn.release();
     }
   }
   const [result, fields] = answer;
