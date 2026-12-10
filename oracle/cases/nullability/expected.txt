@@ -1,3 +1,4 @@
+aggregate_argument.sql: one () -> { nicks: text(¬NUL)[]? }
 between.sql: many () -> { age: int4 }
 case_guard.sql: many () -> { n: text(¬NUL) }
 case_not_guard.sql: many () -> { n: text(¬NUL)? }
@@ -10,5 +11,7 @@ leaf_narrowed.sql: many () -> { l: text(¬NUL) }
 or_arms.sql: many () -> { nickname: text(¬NUL) }
 or_not_strict.sql: many () -> { nickname: text(¬NUL)? }
 strict_function.sql: many (e: text(¬NUL)) -> { nickname: text(¬NUL) }
+untested_aggregate.sql: many () -> { x: text(¬NUL)? }
+untested_lateral.sql: many () -> { x: text(¬NUL)?, c: int8 }
 where_strict_function_reduces.sql: many (n: text(¬NUL)) -> { title: text(¬NUL), name: text(¬NUL) }
 windows.sql: many () -> { r: int8, k: int8, prev: text(¬NUL), prev_null: text(¬NUL)? }

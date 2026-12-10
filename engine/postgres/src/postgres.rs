@@ -3182,7 +3182,8 @@ impl<'a> Engine<'a> {
         let plan = infer::plan(&query.sql, Dialect::Postgres, trust, &columns);
         let Some(leaves) = plan.leaves.as_ref().filter(|_| plan.set_op.is_none() && !plan.star && plan.reads_leaves()) else { return Some(Vec::new()) };
         let plain = plan.plain_leaves.as_ref().map(|plain| around.with(plain));
-        let Some(described) = self.leaf_columns(&around.with(leaves), plain.as_deref(), &plan.operands, trust)? else { return Some(Vec::new()) };
+        let Some(mut described) = self.leaf_columns(&around.with(leaves), plain.as_deref(), &plan.operands, trust)? else { return Some(Vec::new()) };
+        infer::forget_untested(&mut described, &plan.untested_leaves);
         Some(plan.head.iter().map(|claim| claim.as_ref().is_some_and(|e| infer::resolve(e, Some(&described)).non_null)).collect())
     }
 
@@ -3255,10 +3256,13 @@ impl<'a> Engine<'a> {
                 if !open {
                     return Some(());
                 }
-                let leaves = match &plan.leaves {
+                let mut leaves = match &plan.leaves {
                     Some(probe) if plan.reads_leaves() => self.leaf_columns(probe, plan.plain_leaves.as_deref(), &plan.operands, trust)?,
                     _ => None,
                 };
+                if let Some(leaves) = leaves.as_mut() {
+                    infer::forget_untested(leaves, &plan.untested_leaves);
+                }
                 // The types the rules name are read before they are asked which are arrays: one
                 // the registry has not read may be an array, whose elements say nothing.
                 let mut named = Vec::new();

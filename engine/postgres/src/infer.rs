@@ -786,6 +786,9 @@ pub struct Plan {
     pub sources: Vec<Node>,
     /// A set operation at the top of the statement; nothing else in the plan is set then.
     pub set_op: Option<SetOp>,
+    /// Per leaf, whether a row this SELECT returns may not have passed its WHERE, so the leaf
+    /// keeps the nullability its FROM gives it.
+    pub untested_leaves: Vec<bool>,
 }
 
 /// One column's answer.
@@ -1089,9 +1092,10 @@ fn plan_here(sql: &str, dialect: Dialect, trust: &Trust, columns: &Columns) -> P
     let rows = Rows::of(top).map(|rows| (rows, Level::of(&from, &withs, columns)));
     let froms = (dialect == Dialect::Postgres).then(|| vec![Level::of(&from, &withs, columns)]);
     let fields = row_fields(&serde_json::to_value(&parsed.protobuf).unwrap_or_default());
-    let mut reader = Reader { dialect, trust, columns, withs, rows: rows.as_ref(), leaves: Some(Vec::new()), sources: Vec::new(), grouped: plain_group_by, narrowed: Vec::new(), scope: froms, windows, fields: Some(&fields), lockstep: targets_lockstep(top, &targets, dialect, trust), operands: Vec::new() };
+    let mut reader = Reader { dialect, trust, columns, withs, rows: rows.as_ref(), leaves: Some(Vec::new()), sources: Vec::new(), grouped: plain_group_by, narrowed: Vec::new(), scope: froms, windows, fields: Some(&fields), lockstep: targets_lockstep(top, &targets, dialect, trust), operands: Vec::new(), agg_args: 0, leaf_outside: Vec::new() };
+    let untested = matches!(top, NodeEnum::SelectStmt(s) if dialect == Dialect::Postgres && untested_rows(s, &reader));
     let scope = match top {
-        NodeEnum::SelectStmt(s) if dialect == Dialect::Postgres => Some(Scope::of(s, &mut reader)),
+        NodeEnum::SelectStmt(s) if dialect == Dialect::Postgres => Some(Scope::of(s, &mut reader, untested)),
         _ => None,
     };
     // A column the WHERE narrows only by a call of a name a user also defined is narrowed in the
@@ -1161,6 +1165,7 @@ fn plan_here(sql: &str, dialect: Dialect, trust: &Trust, columns: &Columns) -> P
     }
     let leaves = reader.leaves.unwrap_or_default();
     plan.sources = reader.sources;
+    plan.untested_leaves = if untested { reader.leaf_outside } else { Vec::new() };
     if !leaves.is_empty() {
         // Every row the select list reads passed the WHERE, so the probe filters by it too: its
         // strict tests narrow the leaves and reduce outer joins there as they do here.
@@ -1203,6 +1208,23 @@ pub fn grouping_nulled(sql: &str, trust: &Trust) -> Option<Vec<bool>> {
             Some(keys.holds(&tree, trust, true) || (keys.constant && !aggregated(&tree, trust)) || keys.is_key(Some((position, name.as_deref(), starred)), &tree))
         })
         .collect()
+}
+
+/// Whether a SELECT may return a row its WHERE never tested: an aggregate with no GROUP BY
+/// returns one row even when no input row passed, and a grouping set that can be empty does too.
+fn untested_rows(s: &SelectStmt, reader: &Reader<'_>) -> bool {
+    if !s.group_clause.is_empty() {
+        return s.group_clause.iter().any(may_be_empty_set);
+    }
+    if s.having_clause.is_some() {
+        return true;
+    }
+    let holds = |node: &Node| match node.node.as_ref() {
+        Some(NodeEnum::ResTarget(rt)) => rt.val.as_deref().is_some_and(|v| reader.aggregates(v, true, None, &|_| None)),
+        Some(NodeEnum::SortBy(by)) => by.node.as_deref().is_some_and(|v| reader.aggregates(v, true, None, &|_| None)),
+        _ => reader.aggregates(node, true, None, &|_| None),
+    };
+    s.target_list.iter().any(&holds) || s.sort_clause.iter().any(&holds) || s.distinct_clause.iter().any(&holds) || s.window_clause.iter().any(&holds)
 }
 
 /// Whether an item of a GROUP BY may expand to the empty set: `()`, a ROLLUP or a CUBE, GROUPING SETS
@@ -1517,6 +1539,16 @@ impl Plan {
     /// Whether any claim reads a leaf, so the leaf probe is worth its describe.
     pub fn reads_leaves(&self) -> bool {
         self.head.iter().chain(&self.tail).flatten().any(reads_leaf)
+    }
+}
+
+/// Leaves a SELECT may return without its WHERE having tested them keep the nullability of the
+/// FROM, not the one the probe's WHERE would give them.
+pub fn forget_untested(leaves: &mut [DescribedColumn], untested: &[bool]) {
+    for (leaf, outside) in leaves.iter_mut().zip(untested) {
+        if *outside {
+            leaf.nullable = true;
+        }
     }
 }
 
@@ -2518,7 +2550,7 @@ fn array_elements(node: &Node) -> Option<Vec<&Node>> {
 /// rows may have ([`row_fields`]), `None` where the caller does not see the whole statement, and
 /// `arg_type` gives the type of a column an argument reads where the caller knows it.
 pub fn aggregates(expr: &Node, dialect: Dialect, trust: &Trust, level: Option<&Level>, fields: Option<&HashSet<String>>, arg_type: &dyn Fn(&Node) -> Option<u32>) -> bool {
-    Reader { dialect, trust, columns: &Columns::default(), withs: Withs::default(), rows: None, leaves: None, sources: Vec::new(), grouped: false, narrowed: Vec::new(), scope: None, windows: &[], fields, lockstep: false, operands: Vec::new() }.aggregates(expr, true, level, arg_type)
+    Reader { dialect, trust, columns: &Columns::default(), withs: Withs::default(), rows: None, leaves: None, sources: Vec::new(), grouped: false, narrowed: Vec::new(), scope: None, windows: &[], fields, lockstep: false, operands: Vec::new(), agg_args: 0, leaf_outside: Vec::new() }.aggregates(expr, true, level, arg_type)
 }
 
 /// The aggregates the rules read that no built-in of takes a row on every server Reylo supports
@@ -2733,6 +2765,11 @@ struct Reader<'a> {
     /// The places among `leaves` of the cast operands the probe selects whole
     /// ([`Reader::typed_operand`]).
     operands: Vec<usize>,
+    /// How many aggregate arguments the reader is inside, where a leaf is read from rows that
+    /// passed the WHERE.
+    agg_args: usize,
+    /// Per leaf, whether it was read outside an aggregate's arguments.
+    leaf_outside: Vec<bool>,
 }
 
 /// A column, as written, that a test is strict in, where every check holds: one per call of a
@@ -2799,6 +2836,7 @@ impl Reader<'_> {
                 let read = match self.leaves.as_mut() {
                     Some(leaves) if !is_star(expr) => {
                         leaves.push(leaf);
+                        self.leaf_outside.push(self.agg_args == 0);
                         self.sources.push(expr.clone());
                         Expr::Leaf(leaves.len() - 1)
                     }
@@ -3138,7 +3176,14 @@ impl Reader<'_> {
             let strict = self.narrowings(filter, false);
             self.narrowed.extend(strict);
         }
+        let aggregate = f.over.is_none() && builtin_name(&f.funcname).is_some_and(|name| f.agg_star || self.trust.aggregates(&name, f.args.len()));
+        if aggregate {
+            self.agg_args += 1;
+        }
         let read = self.call_unfiltered(f);
+        if aggregate {
+            self.agg_args -= 1;
+        }
         self.narrowed.truncate(before);
         if let Some(outer) = outer {
             self.narrowed = outer;
@@ -3503,7 +3548,7 @@ impl Reader<'_> {
             None => level,
         };
         let lockstep = select_lockstep(select, self.dialect, self.trust);
-        let mut inner_reader = Reader { dialect: self.dialect, trust: self.trust, columns: self.columns, withs, rows: None, leaves: None, sources: Vec::new(), grouped: false, narrowed: Vec::new(), scope, windows: &select.window_clause, fields: self.fields, lockstep, operands: Vec::new() };
+        let mut inner_reader = Reader { dialect: self.dialect, trust: self.trust, columns: self.columns, withs, rows: None, leaves: None, sources: Vec::new(), grouped: false, narrowed: Vec::new(), scope, windows: &select.window_clause, fields: self.fields, lockstep, operands: Vec::new(), agg_args: 0, leaf_outside: Vec::new() };
         let value = inner_reader.read(inner);
         // The subquery's own grouping sets null their keys in its rows, as the statement's do.
         // Its one target is output column 1, by the name it carries.
@@ -4482,8 +4527,13 @@ struct Scope {
 }
 
 impl Scope {
-    fn of(s: &SelectStmt, reader: &mut Reader) -> Scope {
-        Scope::over(&s.from_clause, s.where_clause.as_deref(), reader)
+    fn of(s: &SelectStmt, reader: &mut Reader, untested: bool) -> Scope {
+        let mut scope = Scope::over(&s.from_clause, s.where_clause.as_deref(), reader);
+        // A row this SELECT returns need not have passed its WHERE or an inner join's ON.
+        if untested {
+            scope.strict.clear();
+        }
+        scope
     }
 
     /// The scope of a FROM and the WHERE that filters it: a SELECT's, or the relations a write
@@ -5209,7 +5259,7 @@ fn holds_current_row(options: i32) -> bool {
 /// A bare `VALUES (…), (…)` arm: a column is non-null when it is in every row.
 fn values_plan(s: &SelectStmt, dialect: Dialect, trust: &Trust, columns: &Columns) -> Plan {
     let withs = Withs::default().with(s.with_clause.as_ref(), columns);
-    let mut reader = Reader { dialect, trust, columns, withs, rows: None, leaves: None, sources: Vec::new(), grouped: false, narrowed: Vec::new(), scope: None, windows: &[], fields: None, lockstep: false, operands: Vec::new() };
+    let mut reader = Reader { dialect, trust, columns, withs, rows: None, leaves: None, sources: Vec::new(), grouped: false, narrowed: Vec::new(), scope: None, windows: &[], fields: None, lockstep: false, operands: Vec::new(), agg_args: 0, leaf_outside: Vec::new() };
     let mut rows: Vec<Vec<Expr>> = Vec::new();
     let mut lists: Vec<&[Node]> = Vec::new();
     for row in &s.values_lists {
@@ -5358,7 +5408,7 @@ fn write_narrowing_here(sql: &str, trust: &Trust, columns: &Columns) -> Option<W
     let withs = Withs::default().with(with.as_ref(), columns);
     let level = Level::of(&from, &withs, columns);
     let target = relation.alias.as_ref().map_or_else(|| relation.relname.clone(), |a| a.aliasname.clone());
-    let mut reader = Reader { dialect: Dialect::Postgres, trust, columns, withs, rows: None, leaves: None, sources: Vec::new(), grouped: false, narrowed: Vec::new(), scope: None, windows: &[], fields: None, lockstep: false, operands: Vec::new() };
+    let mut reader = Reader { dialect: Dialect::Postgres, trust, columns, withs, rows: None, leaves: None, sources: Vec::new(), grouped: false, narrowed: Vec::new(), scope: None, windows: &[], fields: None, lockstep: false, operands: Vec::new(), agg_args: 0, leaf_outside: Vec::new() };
     let scope = Scope::over(&from, filter, &mut reader);
     // The reference's claim, and whose column it reads.
     let mut narrowed = |c: &protobuf::ColumnRef| -> Option<WriteRead> {
@@ -5585,7 +5635,7 @@ fn written_returning_here(sql: &str, trust: &Trust, columns: &Columns) -> Option
         }
         out.push(c.as_ref().filter(|_| new).and_then(target_column));
     }
-    let mut reader = Reader { dialect: Dialect::Postgres, trust, columns, withs: withs.clone(), rows: None, leaves: Some(Vec::new()), sources: Vec::new(), grouped: false, narrowed: Vec::new(), scope: None, windows: &[], fields: None, lockstep: false, operands: Vec::new() };
+    let mut reader = Reader { dialect: Dialect::Postgres, trust, columns, withs: withs.clone(), rows: None, leaves: Some(Vec::new()), sources: Vec::new(), grouped: false, narrowed: Vec::new(), scope: None, windows: &[], fields: None, lockstep: false, operands: Vec::new(), agg_args: 0, leaf_outside: Vec::new() };
     // One value as the rules read it. `excluded` says whether `excluded.<column>` is the row an
     // upsert proposed, and `own` names the column the value is written to.
     let mut value = |node: &Node, excluded: bool, own: &str| -> Option<WrittenValue> {
