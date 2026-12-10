@@ -1583,11 +1583,68 @@ const RACED: &str = "reylo-raced";
 /// Why a migration may not turn foreign keys on, on Turso's engine.
 const TURSO_KEYS_ON: &str = "It turns foreign keys on, which Turso's engine takes inside the migration's transaction, so dropping a table others reference would cascade to their rows: take it out, since Reylo sets them back as they were after each migration.";
 
+/// A temporary table lasts for the session. `migrate dev` applies one pending file per run, while
+/// replay, reset and a deploy of several files share a session, so a table one migration leaves
+/// would make the next migration's create of the same name fail only on those paths. Tables the
+/// session already held before its first migration stay.
+async fn start_without_earlier_temp(db: &mut Db, sql: &str) -> Result<(), Error> {
+    match db.dialect() {
+        Dialect::Postgres => {
+            db.exec("select set_config('reylo.temp_baseline', case when current_setting('reylo.temp_baseline', true) is null then coalesce((select json_agg(c.relname)::text from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname like 'pg_temp_%' and c.relpersistence = 't' and c.relkind in ('r', 'p', 'v', 'm', 'S', 'f')), '[]') else current_setting('reylo.temp_baseline') end, false)").await?;
+            let extras = db.rows("select n.nspname as s, c.relname as n, c.relkind::text as k from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname like 'pg_temp_%' and c.relpersistence = 't' and c.relkind in ('r', 'p', 'v', 'm', 'S', 'f') and not exists (select 1 from json_array_elements_text(current_setting('reylo.temp_baseline')::json) b(name) where b.name = c.relname)").await?;
+            for row in extras {
+                let kind = match row.text("k") {
+                    "S" => "sequence",
+                    "v" => "view",
+                    "m" => "materialized view",
+                    "f" => "foreign table",
+                    _ => "table",
+                };
+                db.exec(&format!("drop {kind} if exists \"{}\".\"{}\" cascade", row.text("s").replace('"', "\"\""), row.text("n").replace('"', "\"\""))).await?;
+            }
+        }
+        Dialect::Sqlite => {
+            let ready = db.rows("select count(*) as n from sqlite_temp_master where name = 'reylo__temp_baseline'").await?;
+            if ready.first().map(|r| r.text("n")) == Some("0") {
+                let existing = db.rows("select name from sqlite_temp_master where type in ('table', 'view')").await?;
+                db.exec("create temp table \"reylo__temp_baseline\" (name text primary key)").await?;
+                for row in &existing {
+                    db.exec_with("insert into \"reylo__temp_baseline\" (name) values (?)", &[row.text("name")]).await?;
+                }
+            }
+            let extras = db.rows("select name, type from sqlite_temp_master where type in ('table', 'view') and name <> 'reylo__temp_baseline' and name not in (select name from \"reylo__temp_baseline\")").await?;
+            for row in extras {
+                let kind = if row.text("type") == "view" { "view" } else { "table" };
+                db.exec(&format!("drop {kind} if exists temp.\"{}\"", row.text("name").replace('"', "\"\""))).await?;
+            }
+        }
+        Dialect::Mysql => {
+            let kept = db.rows("select @reylo_temp_names as n").await?.first().map(|r| r.text("n").to_string()).unwrap_or_default();
+            for name in kept.split('\n').filter(|n| !n.is_empty()) {
+                db.exec(&format!("drop temporary table if exists `{}`", name.replace('`', "``"))).await?;
+            }
+            let found = Regex::new(r"(?i)create\s+(?:temporary|temp)\s+table\s+(?:if\s+not\s+exists\s+)?(?:`([^`]+)`|([A-Za-z0-9_$]+))").expect("a valid pattern");
+            let mut names: Vec<&str> = kept.split('\n').filter(|n| !n.is_empty()).collect();
+            let made: Vec<String> = found.captures_iter(sql).filter_map(|cap| cap.get(1).or_else(|| cap.get(2)).map(|m| m.as_str().to_string())).collect();
+            for name in &made {
+                if !names.contains(&name.as_str()) {
+                    names.push(name.as_str());
+                }
+            }
+            let joined = names.join("\n");
+            db.exec_with("set @reylo_temp_names = ?", &[&joined]).await?;
+        }
+        Dialect::Sqlserver => {}
+    }
+    Ok(())
+}
+
 /// Runs `m`, with its row where `record` says; on SQLite, `applied` is how many applied rows the
 /// history holds as the deploy last read it, which a history read again before the migration runs
 /// must still hold.
 async fn run_once(db: &mut Db, m: &Migration, record: Option<&SchemaStamp>, applied: Option<usize>) -> Result<(), Ran> {
     let d = db.dialect();
+    start_without_earlier_temp(db, &m.sql).await?;
     if db.is_dsql() {
         return run_on_dsql(db, m, record).await;
     }
