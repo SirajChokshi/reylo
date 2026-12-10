@@ -186,6 +186,12 @@ test("SQL Server: each parameter is bound as the server typed it, and comes back
     await assert.rejects(bySmall.run(db.pool, { small: -1.5 }), /Parameter "small" is a SQL Server smallint, which takes a whole number; got -1\.5\./);
     // A time's text that is none is refused before anything is sent.
     await assert.rejects(q.run(db.pool, { ...values, id: 4, day: "tomorrow" }), /Parameter "day" is a SQL Server date, and "tomorrow" is not its text/);
+    // A day or a time the calendar does not have would roll to another, and match or store that one.
+    await assert.rejects(q.run(db.pool, { ...values, id: 4, day: "2026-02-30" }), /Parameter "day" is a SQL Server date, and "2026-02-30" is not its text/);
+    await assert.rejects(q.run(db.pool, { ...values, id: 4, at: "24:00:00" }), /Parameter "at" is a SQL Server time, and "24:00:00" is not its text/);
+    await assert.rejects(q.run(db.pool, { ...values, id: 4, stamp: "2026-02-30T03:04:05" }), /Parameter "stamp" is a SQL Server datetime2, and "2026-02-30T03:04:05" is not its text/);
+    await assert.rejects(q.run(db.pool, { ...values, id: 4, zoned: "2026-02-30T03:04:05Z" }), /Parameter "zoned" is a SQL Server datetimeoffset, and "2026-02-30T03:04:05Z" is not its text/);
+    assert.deepEqual(plain(await built(root, "leap", "select cast(:day as date) as day").then((leap) => leap.run(db.pool, { day: "2024-02-29" }))), { day: "2024-02-29" });
   } finally {
     await db.drop();
   }
