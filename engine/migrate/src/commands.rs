@@ -1588,6 +1588,17 @@ const TURSO_KEYS_ON: &str = "It turns foreign keys on, which Turso's engine take
 /// must still hold.
 async fn run_once(db: &mut Db, m: &Migration, record: Option<&SchemaStamp>, applied: Option<usize>) -> Result<(), Ran> {
     let d = db.dialect();
+    // A prepared statement lasts for the session. `migrate dev` applies one pending file per run,
+    // while replay, reset and a deploy of several files share a session, so a statement one
+    // migration prepares would make the next migration's prepare of the same name fail only on
+    // those paths. Statements the session already held before its first migration stay.
+    if d == Dialect::Postgres && !db.is_dsql() {
+        db.exec("select set_config('reylo.prep_baseline', case when current_setting('reylo.prep_baseline', true) is null then coalesce((select json_agg(name)::text from pg_prepared_statements), '[]') else current_setting('reylo.prep_baseline') end, false)").await?;
+        let extras = db.rows("select name from pg_prepared_statements where not exists (select 1 from json_array_elements_text(current_setting('reylo.prep_baseline')::json) b(name) where b.name = pg_prepared_statements.name)").await?;
+        for row in extras {
+            db.exec(&format!("deallocate \"{}\"", row.text("name").replace('"', "\"\""))).await?;
+        }
+    }
     if db.is_dsql() {
         return run_on_dsql(db, m, record).await;
     }
