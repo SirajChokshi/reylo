@@ -82,6 +82,8 @@ While the Content Mapper API lets Reylo integrate with the TypeScript compiler, 
 <Tabs items={["Node", "Bun", "Nub", "Vite / Rollup", "Next.js", "esbuild", "webpack", "Rspack", "Jest"]}>
 <Tab value="Node" id="setup-node">
 
+The samples are ES modules. Set `"type": "module"` in `package.json`: `npm init` writes `"type": "commonjs"`, and Node then refuses the `import` in `main.ts`.
+
 Load Reylo's preload with `--import`:
 
 ```sh
