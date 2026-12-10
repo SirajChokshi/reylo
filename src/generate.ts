@@ -173,9 +173,10 @@ async function queryOf(name: string, file: string, base: string, out: string, ur
   const where = shown(base, file);
   let sql: string;
   try {
-    sql = readFileSync(file, "utf8");
+    // A byte that is not UTF-8 is refused, as `reylo analyze` refuses it, rather than replaced.
+    sql = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(file));
   } catch (e) {
-    return [`${where}: cannot read it: ${(e as Error).message}`];
+    return [`${where}: cannot read it: ${e instanceof TypeError ? "stream did not contain valid UTF-8" : (e as Error).message}`];
   }
   let input: ModuleInput;
   let session: Session;

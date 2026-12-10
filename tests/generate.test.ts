@@ -225,6 +225,14 @@ test("a directory's search and a glob leave out the project's Reylo directory, w
   assert.match(r.err, /reylo\/migrations\/20261209050421_init\.sql/);
 });
 
+test("reylo generate typescript refuses a query file that is not UTF-8", async () => {
+  const root = project({ "q/ok.sql": "select id from users\n" }, { sqlite: SQLITE });
+  writeFileSync(join(root, "q", "latin1.sql"), Buffer.from("select 'café' as label\n", "latin1"));
+  assert.deepEqual(await generate(["q/latin1.sql"], join(root, "latin1.ts"), root), { ok: false, errors: ["q/latin1.sql: cannot read it: stream did not contain valid UTF-8"] });
+  assert.equal(existsSync(join(root, "latin1.ts")), false);
+  await closeSessions();
+});
+
 test("reylo generate typescript writes nothing where a name is taken twice or reserved, a statement fails, or the file is not its own", async () => {
   const root = project(
     {
