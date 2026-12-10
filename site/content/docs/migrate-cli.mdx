@@ -161,7 +161,7 @@ Writes the next migration, from your change to `schema.sql`.
 - On MySQL, a partition added at the end of a range or list table is added in place. No row is copied.
 - On MySQL, a partition taken out of a table drops its rows, as on Postgres. It's refused until `--drop` names it, as `--drop measurements.p2026`.
 
-A change it could read two ways is refused until you answer with a flag ([Disambiguation](/docs/migrate/usage#disambiguation)):
+A change it could read two ways is refused until you answer with a flag ([Drops](/docs/migrate/usage#drops) and [renames](/docs/migrate/usage#column-renames)):
 
 ```terminal
 $ reylo migrate new drop_bio --drop users.bio
