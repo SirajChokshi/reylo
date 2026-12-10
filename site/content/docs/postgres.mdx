@@ -1104,7 +1104,7 @@ await db.transaction(async (trx) => {
 
 Cancellation with `{ signal }` follows the underlying driver. An abort also stops waiting for a connection from Knex's pool.
 
-### Effect
+### Effect [preview]
 
 Run a query inside an Effect with `effect(query, params)` from `reylo/effect` and `@effect/sql-pg`. It reads the `SqlClient` from context, and runs on the active transaction inside `sql.withTransaction()`:
 
