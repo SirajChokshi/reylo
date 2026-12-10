@@ -105,7 +105,7 @@ Point Reylo at your dev database with `DATABASE_URL`, in your environment or in 
 DATABASE_URL=postgres://localhost:5432/app  # or mysql://…, sqlite:./path/to/your.db, clickhouse+http://…, or sqlserver://…
 ```
 
-To make `.sql` imports work at run time too, load Reylo where your code runs. On Node, set `"type": "module"` in `package.json` first: `npm init` writes `"type": "commonjs"`, and Node then refuses the `import` in `main.ts`.
+To make `.sql` imports work at run time too, load Reylo where your code runs. On Node, set `"type": "module"` in `package.json`. `npm init` writes `"type": "commonjs"`, and Node then refuses the `import` in `main.ts`.
 
 ```sh
 node --env-file=.env --import reylo/register main.ts
