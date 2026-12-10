@@ -12867,6 +12867,26 @@ for_each_dialect!(
     a_first_deploys_sqlite_file_is_left_to_the_command,
 );
 
+/// A prepared statement one migration leaves does not make the next migration's prepare of the
+/// same name fail. `migrate dev` applies one pending file per run, while reset replays them on one
+/// session, so both leave the later file applied.
+#[tokio::test(flavor = "current_thread")]
+async fn a_prepared_statement_left_by_one_migration_does_not_fail_the_next() {
+    let Some(mut p) = P::new(Dialect::Postgres).await else { return };
+    let url = p.url.clone();
+    p.linear();
+    p.schema("create table users (id integer primary key);");
+    p.file("20261201000000_init.sql", "create table users (id integer primary key);");
+    assert_eq!(p.dev().await, 0, "{}", p.peek());
+    p.file("20261201000001_hold.sql", "prepare held as select 1;");
+    assert_eq!(p.dev().await, 0, "{}", p.peek());
+    p.file("20261201000002_again.sql", "prepare held as select 1;");
+    assert_eq!(p.dev().await, 0, "{}", p.peek());
+    assert_eq!(p.run(async |o, log| reylo_migrate::db_reset(o, false, log).await).await, 0, "{}", p.peek());
+    assert_eq!(p.status().await, 0, "{}", p.peek());
+    forget(&url).await;
+}
+
 /// On Postgres, a project 0.11.0 deployed scoped to the schemas its migrations used deploys again
 /// owning the whole database: its history is found where 0.11.0 made it, the fingerprint that
 /// version took in those schemas alone is stored again rather than compared, and the next lock
