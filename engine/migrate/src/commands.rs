@@ -1583,6 +1583,17 @@ const RACED: &str = "reylo-raced";
 /// Why a migration may not turn foreign keys on, on Turso's engine.
 const TURSO_KEYS_ON: &str = "It turns foreign keys on, which Turso's engine takes inside the migration's transaction, so dropping a table others reference would cascade to their rows: take it out, since Reylo sets them back as they were after each migration.";
 
+async fn mysql_temp_exists(db: &mut Db, name: &str) -> bool {
+    match db.rows(&format!("show create table `{}`", name.replace('`', "``"))).await {
+        Ok(rows) => rows.first().is_some_and(|r| r.text("Create Table").starts_with("CREATE TEMPORARY TABLE")),
+        Err(_) => false,
+    }
+}
+
+async fn mysql_var(db: &mut Db, name: &str) -> Result<String, Error> {
+    Ok(db.rows(&format!("select {name} as n")).await?.first().map(|r| r.text("n").to_string()).unwrap_or_default())
+}
+
 /// A temporary table lasts for the session. `migrate dev` applies one pending file per run, while
 /// replay, reset and a deploy of several files share a session, so a table one migration leaves
 /// would make the next migration's create of the same name fail only on those paths. Tables the
@@ -1619,20 +1630,31 @@ async fn start_without_earlier_temp(db: &mut Db, sql: &str) -> Result<(), Error>
             }
         }
         Dialect::Mysql => {
-            let kept = db.rows("select @reylo_temp_names as n").await?.first().map(|r| r.text("n").to_string()).unwrap_or_default();
-            for name in kept.split('\n').filter(|n| !n.is_empty()) {
-                db.exec(&format!("drop temporary table if exists `{}`", name.replace('`', "``"))).await?;
-            }
-            let found = Regex::new(r"(?i)create\s+(?:temporary|temp)\s+table\s+(?:if\s+not\s+exists\s+)?(?:`([^`]+)`|([A-Za-z0-9_$]+))").expect("a valid pattern");
-            let mut names: Vec<&str> = kept.split('\n').filter(|n| !n.is_empty()).collect();
-            let made: Vec<String> = found.captures_iter(sql).filter_map(|cap| cap.get(1).or_else(|| cap.get(2)).map(|m| m.as_str().to_string())).collect();
-            for name in &made {
-                if !names.contains(&name.as_str()) {
-                    names.push(name.as_str());
+            let pending = mysql_var(db, "@reylo_temp_pending").await?;
+            let before = mysql_var(db, "@reylo_temp_before").await?;
+            let mut recorded: Vec<String> = mysql_var(db, "@reylo_temp_names").await?.split('\n').filter(|n| !n.is_empty()).map(str::to_string).collect();
+            for name in pending.split('\n').filter(|n| !n.is_empty()) {
+                if !before.split('\n').any(|held| held == name) && mysql_temp_exists(db, name).await && !recorded.iter().any(|held| held == name) {
+                    recorded.push(name.to_string());
                 }
             }
-            let joined = names.join("\n");
-            db.exec_with("set @reylo_temp_names = ?", &[&joined]).await?;
+            for name in &recorded {
+                if mysql_temp_exists(db, name).await {
+                    db.exec(&format!("drop temporary table if exists `{}`", name.replace('`', "``"))).await?;
+                }
+            }
+            db.exec("set @reylo_temp_names = ''").await?;
+            let found = Regex::new(r"(?i)create\s+(?:temporary|temp)\s+table\s+(?:if\s+not\s+exists\s+)?(?:(?:`[^`]+`|[A-Za-z0-9_$]+)\s*\.\s*)?(?:`([^`]+)`|([A-Za-z0-9_$]+))").expect("a valid pattern");
+            let candidates: Vec<String> = found.captures_iter(sql).filter_map(|cap| cap.get(1).or_else(|| cap.get(2)).map(|m| m.as_str().replace("``", "`"))).collect();
+            let mut already = Vec::new();
+            for name in &candidates {
+                if mysql_temp_exists(db, name).await {
+                    already.push(name.as_str());
+                }
+            }
+            let pending = candidates.join("\n");
+            let already = already.join("\n");
+            db.exec_with("set @reylo_temp_pending = ?, @reylo_temp_before = ?", &[&pending, &already]).await?;
         }
         Dialect::Sqlserver => {}
     }
