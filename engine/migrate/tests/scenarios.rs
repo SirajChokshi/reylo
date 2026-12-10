@@ -697,6 +697,7 @@ for_each_dialect!(
     commands_create_prints_for_names_with_spaces_run_as_printed,
     deploy_compares_with_what_dev_replayed,
     dev_says_schema_sql_is_ahead_once_a_changed_object_is_pushed,
+    a_schema_sql_that_cannot_run_fails_every_command_that_reads_it,
     deploy_refuses_any_schema_with_no_history,
     init_on_an_empty_database_writes_an_empty_schema_and_lock,
     a_broken_draft_keeps_what_sync_made,
@@ -1557,7 +1558,9 @@ async fn init_writes_and_records_the_baseline(mut p: P) {
     // A fresh database runs init.sql; the next migration applies on both.
     p.file("20261028100000_nick.sql", &format!("alter table users add column nick {text};"));
     let schema = std::fs::read_to_string(p.dir.join("schema.sql")).unwrap();
-    p.schema(&format!("{schema}\nalter table users add column nick {text};\n"));
+    // SQL Server runs an alter only outside a view's batch, which the dump ends with GO.
+    let go = if p.d == Dialect::Sqlserver { "GO\n" } else { "" };
+    p.schema(&format!("{schema}\n{go}alter table users add column nick {text};\n"));
     assert_eq!(p.migrate().await, 0, "{}", p.peek());
     let q = P::new(p.d).await.unwrap();
     p.url = q.url.clone();
@@ -3655,6 +3658,87 @@ async fn deploy_compares_with_what_dev_replayed(mut p: P) {
     // Written as a migration, it is the migrations'.
     assert_eq!(p.run(async |o, log| reylo_migrate::create(o, "note", &Default::default(), log).await).await, 0, "{}", p.peek());
     assert_eq!(p.dev().await, 0, "{}", p.peek());
+    p.output();
+    assert_eq!(p.migrate().await, 0, "{}", p.peek());
+    assert_has!(p.output(), r"^✓ Up to date$");
+}
+
+/// schema.sql that the database refuses fails every command that reads it, with nothing changed:
+/// dev on a database with tables and on an empty one, status, deploy without a proven checksum,
+/// lock, and history pull. Where this database has tables, the refusal doesn't say the failure
+/// happened on an empty one.
+async fn a_schema_sql_that_cannot_run_fails_every_command_that_reads_it(mut p: P) {
+    let int = p.t.int;
+    // The lock as the commands write it, not as the harness does.
+    p.strict = true;
+    // An invalid schema before any migration: dev, status and deploy fail, and say the database is empty.
+    p.schema("create table broken (");
+    assert_eq!(p.dev().await, 1, "{}", p.peek());
+    assert_has!(p.output(), r"✗ On an empty database, \S*schema\.sql fails");
+    assert_eq!(p.status().await, 1, "{}", p.peek());
+    assert_has!(p.output(), r"✗ On an empty database, \S*schema\.sql fails");
+    assert_eq!(p.migrate().await, 1, "{}", p.peek());
+    assert_has!(p.output(), r"✗ On an empty database, \S*schema\.sql fails");
+    assert_eq!(p.run(async |o, log| reylo_migrate::lock_from_history(o, log).await).await, 1, "{}", p.peek());
+    assert!(!p.dir.join(reylo_migrate::lock::LOCK).exists(), "a refused lock is not written");
+    assert!(p.history().await.is_empty(), "nothing ran");
+
+    // A database with tables: dev refuses before it applies what is pending, and says nothing of an empty database.
+    p.schema(&format!("create table a (id {int});"));
+    p.file("20261027100000_a.sql", &format!("create table a (id {int});"));
+    assert_eq!(p.dev().await, 0, "{}", p.peek());
+    p.output();
+    p.schema(&format!("create table a (id {int});\ncreate table broken ("));
+    p.file("20261027110000_b.sql", &format!("create table b (id {int});"));
+    assert_eq!(p.dev().await, 1, "{}", p.peek());
+    let out = p.output();
+    assert_has!(&out, r"✗ Failed to run \S*schema\.sql\n  ");
+    assert!(!out.contains("empty database"), "{out}");
+    assert!(!out.contains("Up to date"), "{out}");
+    assert_eq!(p.history().await, ["20261027100000_a.sql"], "the pending migration stays pending");
+    assert_eq!(p.status().await, 1, "{}", p.peek());
+    let out = p.output();
+    assert_has!(&out, r"✗ Failed to run \S*schema\.sql");
+    assert!(!out.contains("empty database"), "{out}");
+    // Without a lock, deploy would otherwise apply the pending migration.
+    assert_eq!(p.migrate().await, 1, "{}", p.peek());
+    assert_has!(p.output(), r"✗ Failed to run \S*schema\.sql[\s\S]*Nothing was changed\.");
+    assert_eq!(p.history().await, ["20261027100000_a.sql"]);
+    assert_eq!(p.run(async |o, log| reylo_migrate::lock_from_history(o, log).await).await, 1, "{}", p.peek());
+    assert_has!(p.output(), r"✗ Failed to run \S*schema\.sql");
+    assert_eq!(p.run(async |o, log| reylo_migrate::history_pull(o, log).await).await, 1, "{}", p.peek());
+    assert_has!(p.output(), r"✗ Failed to run \S*schema\.sql");
+    // A schema that fails on the server, not in its syntax, is refused the same way.
+    if p.d == Dialect::Postgres {
+        p.schema(&format!("create table a (id {int});\ngrant select on a to reporting;"));
+        assert_eq!(p.dev().await, 1, "{}", p.peek());
+        assert_has!(p.output(), r#"✗ Failed to run \S*schema\.sql\n  role "reporting" does not exist"#);
+    }
+    // Reset runs dev, and fails with it. It empties the database first, so the failure is on an empty one.
+    p.schema(&format!("create table a (id {int});\ncreate table broken ("));
+    assert_eq!(p.run(async |o, log| reylo_migrate::db_reset(o, false, log).await).await, 1, "{}", p.peek());
+    assert_has!(p.output(), r"✗ On an empty database, \S*schema\.sql fails");
+
+    // With the lock, deploy holds schema.sql to its checksum, which changes with the text; once the
+    // text is back as locked, deploy runs it no more than before.
+    p.schema(&format!("create table a (id {int});"));
+    std::fs::remove_file(p.dir.join("migrations").join("20261027110000_b.sql")).unwrap();
+    assert_eq!(p.dev().await, 0, "{}", p.peek());
+    p.output();
+    // A lock written while schema.sql differed holds no checksum of it, as development leaves it.
+    p.linear();
+    std::fs::remove_file(p.dir.join(reylo_migrate::lock::LOCK)).unwrap();
+    assert_eq!(p.run(async |o, log| reylo_migrate::lock_from_history(o, log).await).await, 0, "{}", p.peek());
+    p.output();
+    assert_eq!(p.dev().await, 0, "{}", p.peek());
+    p.output();
+    p.schema(&format!("create table a (id {int});\ncreate table broken ("));
+    assert_eq!(p.dev().await, 1, "{}", p.peek());
+    assert_has!(p.output(), r"✗ Failed to run \S*schema\.sql");
+    assert_eq!(p.status().await, 1, "{}", p.peek());
+    assert_eq!(p.migrate().await, 1, "{}", p.peek());
+    p.schema(&format!("create table a (id {int});"));
+    assert_eq!(p.status().await, 0, "{}", p.peek());
     p.output();
     assert_eq!(p.migrate().await, 0, "{}", p.peek());
     assert_has!(p.output(), r"^✓ Up to date$");

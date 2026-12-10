@@ -5849,6 +5849,17 @@ async fn deploy_once(db: &mut Db, opts: &Options, log: Log<'_>, applied: &mut Ve
 /// The check, and the history table readied for the run: done where the check refused or nothing is
 /// pending, else the plan and the history it was made from.
 async fn ready_run(db: &mut Db, opts: &Options, log: Log<'_>, applied: &[serde_json::Value]) -> Result<Ready, Error> {
+    // A deploy replays nothing, and runs no schema.sql. One whose checksum the lock holds ran when the
+    // lock was written; any other is run here, and refused where it fails, as every command that reads it does.
+    // A host's deploy has no shadow server, and holds schema.sql to the lock's checksum alone.
+    #[cfg(feature = "cli")]
+    if let Some(sql) = opts.schema_text_unrun() {
+        if !matches!(stamp(opts, Some(&sql)), Stamp::Proven) {
+            if let Some(problem) = schema_runs_alone(db, opts, Some(&sql)).await? {
+                return Ok(Ready::Done(refuse(&[problem], log)));
+            }
+        }
+    }
     let mut plan = check(db, None, opts).await?;
     if plan.ok() {
         plan.problems.extend(late_on(db, opts, &plan).await?);
@@ -9637,6 +9648,9 @@ async fn history_pull_in(opts: &Options, log: Log<'_>) -> Result<i32, Error> {
 #[cfg(feature = "cli")]
 async fn history_pull_on(db: &mut Db, server: &mut Server, opts: &Options, log: Log<'_>) -> Result<i32, Error> {
     let d = db.dialect();
+    if let Some(problem) = schema_runs(server, db, opts, opts.schema_text()?.as_deref()).await? {
+        return Ok(refuse(&[problem], log));
+    }
     let (history, problems) = history_as_it_stands(db, server, opts).await?;
     if !problems.is_empty() {
         return Ok(refuse(&problems, log));
@@ -9764,6 +9778,12 @@ async fn status_on(db: &mut Db, opts: &Options, log: Log<'_>) -> Result<i32, Err
     let d = db.dialect();
     let (files, strays) = opts.migrations()?;
     let schema_sql = opts.schema_text()?;
+    // The checksum says schema.sql is the text the lock holds, not that the text runs. A host's
+    // status has no shadow server, and checks the checksum alone.
+    #[cfg(feature = "cli")]
+    let schema_failure = schema_runs_alone(db, opts, schema_sql.as_deref()).await?;
+    #[cfg(not(feature = "cli"))]
+    let schema_failure: Option<Problem> = None;
     // A row marked started on MySQL while another run holds the migration lock may be a deploy's
     // now: asked before the history is read.
     // A role the run table grants nothing to read finds no hold, as a dry run doesn't.
@@ -9913,6 +9933,7 @@ async fn status_on(db: &mut Db, opts: &Options, log: Log<'_>) -> Result<i32, Err
         _ => said.push(stamp_line(opts, stamped)),
     }
     let schema = match stamped {
+        _ if schema_failure.is_some() => "fails",
         Stamp::NoSchema => "none",
         Stamp::Proven => "matched",
         Stamp::Changed => "changed",
@@ -9923,6 +9944,7 @@ async fn status_on(db: &mut Db, opts: &Options, log: Log<'_>) -> Result<i32, Err
     let (partway, partway_json) = partway_lines(db, &ran, &pending).await;
     set_result(serde_json::json!({ "migrations": listed, "database": database, "changes": changes, "lock": lock_state, "schema_sql": schema, "partway": partway_json }));
     // A project with nothing in it yet has nothing to say but how to start.
+    problems.extend(schema_failure);
     if names.is_empty() && problems.is_empty() {
         let lead = if schema_sql.is_some() { format!("To write the first, once {} declares tables", opts.schema_shown()) } else { "To write the first from this database".to_string() };
         log(&then(note("No migrations yet"), &[(lead.as_str(), &["reylo migrate new <name>"])]));
@@ -10041,6 +10063,9 @@ async fn lock_from_history_locked(db: &mut Db, server: &mut Server, opts: &Optio
     problems.extend(replay_problems(opts, &files, schema_sql.as_deref(), d));
     if !problems.is_empty() {
         return Ok(refuse(&problems, log));
+    }
+    if let Some(problem) = schema_runs(server, db, opts, schema_sql.as_deref()).await? {
+        return Ok(refuse(&[problem], log));
     }
     let texts: Vec<&str> = files.iter().map(|f| f.sql.as_str()).chain(schema_sql.as_deref()).collect();
     let mut shadows = Shadows::new(server, &opts.url, &opts.root, &opts.cache, &texts).await;
@@ -10532,6 +10557,56 @@ fn applied_unlike(opts: &Options, history: &[HistoryRow], files: &[Migration], d
 fn fails_problem(target_name: &str, error: String) -> Problem {
     let title = if target_name != THIS_DATABASE { format!("On an empty database, {target_name} fails") } else { "This database's schema doesn't replay on an empty database".to_string() };
     Problem::new("schema-sql-fails", title).note(error)
+}
+
+/// The refusal of a schema.sql that doesn't run on an empty database, for the commands that check it
+/// run there. Where this database is empty too, the refusal says where the failure happened.
+#[cfg(feature = "cli")]
+fn schema_fails_problem(opts: &Options, error: String, empty_here: bool) -> Problem {
+    let schema = opts.schema_shown();
+    let title = if empty_here { format!("On an empty database, {schema} fails") } else { format!("Failed to run {schema}") };
+    Problem::new("schema-sql-fails", title).note(error)
+}
+
+/// Whether this database holds no table or view of its own: schema.sql is replayed on an empty
+/// database, and a refusal names that place only where it is true of this one too.
+#[cfg(feature = "cli")]
+async fn holds_nothing_of_its_own(db: &mut Db) -> Result<bool, Error> {
+    Ok(!catalog(db).await?.iter().any(|line| ["table ", "view ", "materialized view "].iter().any(|kind| line.starts_with(kind)) && !line.contains(HISTORY_TABLE) && !line.contains(RUN_TABLE)))
+}
+
+/// The refusal of schema.sql where it doesn't run on an empty database, as a shadow replays it; None
+/// where it runs, or the project has none. Every command that reads schema.sql refuses one that
+/// can't run, rather than reporting the project in step with a schema the database rejects.
+#[cfg(feature = "cli")]
+async fn schema_runs(server: &mut Server, db: &mut Db, opts: &Options, schema_sql: Option<&str>) -> Result<Option<Problem>, Error> {
+    let Some(sql) = schema_sql else { return Ok(None) };
+    let mut shadows = Shadows::new(server, &opts.url, &opts.root, &opts.cache, &[sql]).await;
+    let lane = shadows.lane();
+    shadows.push(lane, [Step::script(&opts.schema_shown(), sql)]);
+    let ran = shadows.lines(lane).await?;
+    shadows.finish().await;
+    match ran {
+        Ok(_) => Ok(None),
+        Err((_, e)) => Ok(Some(schema_fails_problem(opts, e, holds_nothing_of_its_own(db).await?))),
+    }
+}
+
+/// [`schema_runs`] on a shadow server opened for this check alone, for status and deploy, which
+/// otherwise need none. Where this role can't make a shadow database, nothing can say whether
+/// schema.sql runs, and the command checks what it checked before.
+#[cfg(feature = "cli")]
+async fn schema_runs_alone(db: &mut Db, opts: &Options, schema_sql: Option<&str>) -> Result<Option<Problem>, Error> {
+    if schema_sql.is_none() {
+        return Ok(None);
+    }
+    let mut server = shadow_server(db, opts).await?;
+    let problem = schema_runs(&mut server, db, opts, schema_sql).await;
+    server.close().await;
+    match problem {
+        Err(e) if e.message.contains("shadow database") => Ok(None),
+        other => other,
+    }
 }
 
 /// A migration `draft` writes: its files' texts, the exit code, what to say under the files once
@@ -14000,6 +14075,11 @@ async fn dev_locked(db: &mut Db, server: &mut Server, opts: &Options, heading: &
         let history = history_table(db).await?;
         db.exec(&format!("delete from {history} where applied_at is null")).await?;
     }
+    // schema.sql is held to the migrations below, which a schema that can't run never reaches: refused
+    // here, before anything is applied, rather than warned about after.
+    if let Some(problem) = schema_runs(server, db, opts, opts.schema_text()?.as_deref()).await? {
+        return Ok(refuse(&[problem], log));
+    }
     let applied: Vec<&HistoryRow> = history.iter().filter(|r| r.applied).collect();
     // The history as far as it agrees with the files: each row's file there, where the lock puts it,
     // with the text it ran.
@@ -14035,7 +14115,10 @@ async fn dev_locked(db: &mut Db, server: &mut Server, opts: &Options, heading: &
                     _ => false,
                 };
             if code == 0 || adds {
-                relock(&mut shadows, db, opts, &files, schema_sql.as_deref(), &notes, code == 0, log).await?;
+                // schema.sql ran before anything was applied; one that fails now, changed meanwhile, still fails the run.
+                if relock(&mut shadows, db, opts, &files, schema_sql.as_deref(), &notes, code == 0, log).await? && code == 0 {
+                    return Ok(1);
+                }
             }
             if code == 0 {
                 replayed_fingerprint(&mut shadows, db, &files).await?;
@@ -14150,9 +14233,10 @@ fn dev_lock_notes(opts: &Options, files: &[Migration], history: &[HistoryRow]) -
 /// did, chained; and schema.sql's checksum where the migrations reach it.
 #[allow(clippy::too_many_arguments)]
 #[cfg(feature = "cli")]
-async fn relock(shadows: &mut Shadows<'_>, db: &mut Db, opts: &Options, files: &[Migration], schema_sql: Option<&str>, notes: &[String], whole: bool, log: Log<'_>) -> Result<(), Error> {
+async fn relock(shadows: &mut Shadows<'_>, db: &mut Db, opts: &Options, files: &[Migration], schema_sql: Option<&str>, notes: &[String], whole: bool, log: Log<'_>) -> Result<bool, Error> {
     let (next, reach) = locked(shadows, db, opts, files, schema_sql).await?;
     let schema = opts.schema_shown();
+    let mut fails = false;
     // What schema.sql is against the migrations, after a run that finished.
     match reach.filter(|_| whole) {
         Some(Reach::SchemaAhead) => log(&then(note("The schema is ahead of the migrations"), &[("To write the changes to a migration file", &["reylo migrate new <name>"])])),
@@ -14160,12 +14244,15 @@ async fn relock(shadows: &mut Shadows<'_>, db: &mut Db, opts: &Options, files: &
         // Either may be what's wanted, schema.sql edited or a migration written by hand, so the lead
         // says what the migration would hold. A dry run would stop at what db push made.
         Some(Reach::Differ) => log(&then(format!("{} The migrations and {schema} disagree", paint("yellow", "!")), &[(&format!("Write a migration to match {schema}"), &["reylo migrate new <name>"])])),
-        Some(Reach::SchemaFails(e)) => log(&format!("{} Failed to run {schema} on an empty database: {}", paint("yellow", "!"), e.lines().next().unwrap_or_default())),
+        Some(Reach::SchemaFails(e)) => {
+            fails = true;
+            print_problems(&[schema_fails_problem(opts, e, holds_nothing_of_its_own(db).await?)], log);
+        }
         Some(Reach::Same) | None => {}
     }
     // A project with no lock keeps none: reylo migrate lock writes one.
     if lock_free(opts) {
-        return Ok(());
+        return Ok(fails);
     }
     if let Some(next) = next {
         lock::write(&opts.lock, &next)?;
@@ -14177,7 +14264,7 @@ async fn relock(shadows: &mut Shadows<'_>, db: &mut Db, opts: &Options, files: &
             }
         }
     }
-    Ok(())
+    Ok(fails)
 }
 
 /// What a replay of the migrations is against schema.sql's.
