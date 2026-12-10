@@ -302,6 +302,30 @@ test("reylo generate names its generators, and needs the file to write", () => {
   assert.match(typescript.out, /^Usage: reylo generate typescript /);
 });
 
+test("reylo generate reads a workspace package's queries with that package's project", () => {
+  const root = mkdtempSync(join(tmpdir(), "reylo-cli-"));
+  writeFileSync(join(root, "package.json"), `{ "workspaces": ["packages/*"] }`);
+  writeFileSync(join(root, ".env"), "DATABASE_URL=file:./root.db\n");
+  const rootDb = new DatabaseSync(join(root, "root.db"));
+  rootDb.exec("create table members (id integer primary key)");
+  rootDb.close();
+  mkdirSync(join(root, "packages", "app", "queries"), { recursive: true });
+  writeFileSync(join(root, "packages", "app", "package.json"), "{}");
+  writeFileSync(join(root, "packages", "app", ".env"), "DATABASE_URL=file:./app.db\n");
+  const appDb = new DatabaseSync(join(root, "packages", "app", "app.db"));
+  appDb.exec("create table members (id integer primary key, only_app text)");
+  appDb.close();
+  writeFileSync(join(root, "packages", "app", "queries", "only_app.sql"), "select only_app from members\n");
+  writeFileSync(join(root, "dump.mjs"), `import { readFileSync, writeFileSync } from "node:fs";
+const req = JSON.parse(readFileSync(0, "utf8"));
+writeFileSync("dump.json", JSON.stringify(req.params.queries.map((q) => q.descriptor.result.columns.map((c) => c.name))));
+process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { files: ["dump.json"] } }) + "\\n");
+`);
+  const generated = reylo(root, ["generate", "packages/app/queries", "--", process.execPath, "dump.mjs"]);
+  assert.equal(generated.status, 0, generated.err);
+  assert.equal(readFileSync(join(root, "dump.json"), "utf8"), '[["only_app"]]');
+});
+
 test("reylo play is the playground's server, in JavaScript", () => {
   const help = reylo(project(), ["play", "--help"]);
   assert.equal(help.status, 0, help.err);

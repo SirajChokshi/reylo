@@ -115,28 +115,53 @@ pub fn run(args: &[String]) -> i32 {
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let env: HashMap<String, String> = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())).collect();
-    let project = match Project::resolve(&cwd, env) {
-        Ok(project) => project,
-        Err(message) => {
+    // Configured generators are the working directory's. An ad-hoc command with paths reads each
+    // file's own project, so a broken project file here does not stop it.
+    let cwd_project = match Project::resolve(&cwd, env.clone()) {
+        Ok(project) => Some(project),
+        Err(message) if adhoc_cmd.is_none() || positional.is_empty() => {
             eprintln!("reylo generate: {message}");
             return 2;
         }
+        Err(_) => None,
     };
-    if let Some(notice) = project.notice() {
-        eprintln!("reylo generate: {notice}");
-    }
 
     // Resolve which generators to run and which positional args are query paths/globs.
     let (selected, paths): (Vec<Target<'_>>, &[String]) = if let Some(cmd) = adhoc_cmd {
         (vec![Target { name: None, command: cmd, options: None, work_dir: &cwd }], &positional)
-    } else if let Some((first, tail)) = positional.split_first() {
-        if let Some(gen) = project.config.generators.get(first.as_str()) {
-            (vec![Target { name: Some(first.as_str()), command: gen.command(), options: gen.options(), work_dir: &project.root }], tail)
-        } else if matches!(first.as_str(), "typescript" | "rust-sqlx") {
-            eprintln!("reylo generate: built-in generator `{first}` must be named first (`reylo generate {first} ... --out <file>`) and does not take --url");
+    } else if let Some(project) = cwd_project.as_ref() {
+        if let Some((first, tail)) = positional.split_first() {
+            if let Some(gen) = project.config.generators.get(first.as_str()) {
+                (vec![Target { name: Some(first.as_str()), command: gen.command(), options: gen.options(), work_dir: &project.root }], tail)
+            } else if matches!(first.as_str(), "typescript" | "rust-sqlx") {
+                eprintln!("reylo generate: built-in generator `{first}` must be named first (`reylo generate {first} ... --out <file>`) and does not take --url");
+                return 2;
+            } else if !project.config.generators.is_empty() && is_path_like(first, &cwd) {
+                // Positional arg is a path or glob: run every configured generator scoped to those paths.
+                (
+                    project
+                        .config
+                        .generators
+                        .iter()
+                        .map(|(k, v)| Target { name: Some(k.as_str()), command: v.command(), options: v.options(), work_dir: &project.root })
+                        .collect(),
+                    &positional,
+                )
+            } else {
+                let names = if project.config.generators.is_empty() {
+                    "typescript or rust-sqlx".to_string()
+                } else {
+                    let mut available = vec!["typescript", "rust-sqlx"];
+                    available.extend(project.config.generators.keys().map(String::as_str));
+                    available.join(", ")
+                };
+                eprintln!("reylo generate: no generator {first}: use {names} (reylo generate --help)");
+                return 2;
+            }
+        } else if project.config.generators.is_empty() {
+            println!("{}", crate::GENERATE_USAGE);
             return 2;
-        } else if !project.config.generators.is_empty() && is_path_like(first, &cwd) {
-            // Positional arg is a path or glob: run every configured generator scoped to those paths.
+        } else {
             (
                 project
                     .config
@@ -144,33 +169,47 @@ pub fn run(args: &[String]) -> i32 {
                     .iter()
                     .map(|(k, v)| Target { name: Some(k.as_str()), command: v.command(), options: v.options(), work_dir: &project.root })
                     .collect(),
-                &positional,
+                &[],
             )
-        } else {
-            let names = if project.config.generators.is_empty() {
-                "typescript or rust-sqlx".to_string()
-            } else {
-                let mut available = vec!["typescript", "rust-sqlx"];
-                available.extend(project.config.generators.keys().map(String::as_str));
-                available.join(", ")
-            };
-            eprintln!("reylo generate: no generator {first}: use {names} (reylo generate --help)");
+        }
+    } else {
+        unreachable!("configured generate resolves the working directory's project");
+    };
+
+    // Gather `.sql` files: either explicitly scoped via CLI args, or discovered under the working
+    // directory's project (a search, which leaves out the project's Reylo directory and build and
+    // dependency folders).
+    let scoped = !paths.is_empty();
+    let sql_paths = match if paths.is_empty() {
+        discover_queries(cwd_project.as_ref().expect("discovery resolves the working directory's project"), &cwd, paths)
+    } else {
+        reylo_build::files::gather(paths, &cwd)
+    } {
+        Ok(list) => list,
+        Err(errors) => {
+            for line in errors {
+                eprintln!("{} {line}", paint("bold red", "✗"));
+            }
+            return 1;
+        }
+    };
+
+    // Each file's project is its own directory's, as `reylo analyze` reads it, so a workspace
+    // package is generated with its own database even when the command runs from the root.
+    let file_project = match project_of_files(&sql_paths, &cwd, &env) {
+        Ok(project) => project,
+        Err(message) => {
+            eprintln!("reylo generate: {message}");
             return 2;
         }
-    } else if project.config.generators.is_empty() {
-        println!("{}", crate::GENERATE_USAGE);
-        return 2;
-    } else {
-        (
-            project
-                .config
-                .generators
-                .iter()
-                .map(|(k, v)| Target { name: Some(k.as_str()), command: v.command(), options: v.options(), work_dir: &project.root })
-                .collect(),
-            &[],
-        )
     };
+    let Some(project) = file_project.as_ref().or(cwd_project.as_ref()) else {
+        eprintln!("reylo generate: no project for the queries");
+        return 2;
+    };
+    if let Some(notice) = project.notice() {
+        eprintln!("reylo generate: {notice}");
+    }
 
     // Resolve the database URL and dialect.
     let given = url.is_some();
@@ -197,21 +236,24 @@ pub fn run(args: &[String]) -> i32 {
         }
     }
 
-    // Gather `.sql` files: either explicitly scoped via CLI args, or discovered under `project.root`
-    // (a search, which leaves out the project's Reylo directory and build and dependency folders).
-    let scoped = !paths.is_empty();
-    let sql_paths = match discover_queries(&project, &cwd, paths) {
-        Ok(list) => list,
-        Err(errors) => {
-            for line in errors {
-                eprintln!("{} {line}", paint("bold red", "✗"));
-            }
-            return 1;
-        }
-    };
-
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
-    rt.block_on(run_all(&project, &cwd, dialect, &url, given, &base, &sql_paths, scoped, &selected))
+    rt.block_on(run_all(project, &cwd, dialect, &url, given, &base, &sql_paths, scoped, &selected))
+}
+
+/// The project every query file belongs to, or none when there are no files. Files of more than
+/// one project cannot share one schema.
+fn project_of_files(files: &[PathBuf], cwd: &Path, env: &HashMap<String, String>) -> Result<Option<Project>, String> {
+    let mut chosen: Option<Project> = None;
+    for file in files {
+        let project = Project::resolve_from(file.parent().unwrap_or(cwd), cwd, env.clone())?;
+        if chosen.as_ref().is_some_and(|current| current.root != project.root) {
+            return Err("queries belong to more than one project: generate each project's queries separately".into());
+        }
+        if chosen.is_none() {
+            chosen = Some(project);
+        }
+    }
+    Ok(chosen)
 }
 
 async fn open_session(project: &Project, dialect: Dialect, url: &str, given: bool, base: &Path) -> Result<Session, String> {
