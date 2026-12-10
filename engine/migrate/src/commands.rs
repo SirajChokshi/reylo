@@ -1583,11 +1583,25 @@ const RACED: &str = "reylo-raced";
 /// Why a migration may not turn foreign keys on, on Turso's engine.
 const TURSO_KEYS_ON: &str = "It turns foreign keys on, which Turso's engine takes inside the migration's transaction, so dropping a table others reference would cascade to their rows: take it out, since Reylo sets them back as they were after each migration.";
 
+/// Each migration starts with the search_path the session had before an earlier migration changed
+/// it. `migrate dev` applies one pending file per run, while replay, reset and a deploy of several
+/// files share a session, so a `set search_path` would otherwise move the next file's names only
+/// on those paths.
+async fn start_search_path(db: &mut Db) -> Result<(), Error> {
+    if db.dialect() != Dialect::Postgres || db.is_dsql() {
+        return Ok(());
+    }
+    db.exec("select set_config('reylo.search_path_baseline', current_setting('search_path'), false) where current_setting('reylo.search_path_baseline', true) is null").await?;
+    db.exec("select set_config('search_path', current_setting('reylo.search_path_baseline'), false)").await?;
+    Ok(())
+}
+
 /// Runs `m`, with its row where `record` says; on SQLite, `applied` is how many applied rows the
 /// history holds as the deploy last read it, which a history read again before the migration runs
 /// must still hold.
 async fn run_once(db: &mut Db, m: &Migration, record: Option<&SchemaStamp>, applied: Option<usize>) -> Result<(), Ran> {
     let d = db.dialect();
+    start_search_path(db).await?;
     if db.is_dsql() {
         return run_on_dsql(db, m, record).await;
     }
