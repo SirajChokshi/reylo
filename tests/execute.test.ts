@@ -2429,6 +2429,27 @@ test("Knex: an instance or transaction over pg runs on its connection", { skip: 
   }
 });
 
+test("mysql2: a later execution of the same statement keeps its own parameter when the type differs from the earlier one", { skip: mysqlLive }, async () => {
+  const own = await mysqlDatabase("reylo_execute_prepared_types");
+  const mysql = driver("mysql2/promise");
+  const u = new URL(own.url);
+  const options = { host: u.hostname, port: Number(u.port), user: decodeURIComponent(u.username) || "root", password: decodeURIComponent(u.password), database: u.pathname.slice(1) };
+  const conn = await mysql.createConnection(options);
+  const pool = mysql.createPool({ ...options, connectionLimit: 1 });
+  const q = defineQuery<{ n: unknown }, { v: unknown }, "one", "mysql">({ dialect: "mysql", sql: "select ? as v", params: ["n"], cardinality: "one" });
+  try {
+    for (const client of [conn, pool]) {
+      assert.equal((await q.run(client, { n: 5 })).v, 5);
+      assert.equal((await q.run(client, { n: "abc" })).v, "abc");
+      assert.equal(String((await q.run(client, { n: 9007199254740993n })).v), "9007199254740993");
+    }
+  } finally {
+    await conn.end();
+    await pool.end();
+    await own.drop();
+  }
+});
+
 test("Knex: an instance or transaction over mysql2 or mariadb runs on its connection", { skip: mysqlLive || knexLive }, async () => {
   const own = await mysqlDatabase("reylo_execute_knex", "create table users (id int primary key, name text not null); insert into users values (1, 'Ada')");
   const u = new URL(MYSQL!);
