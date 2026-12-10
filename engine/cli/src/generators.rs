@@ -129,7 +129,8 @@ pub fn run(args: &[String]) -> i32 {
     // Resolve which generators to run and which positional args are query paths/globs.
     let (selected, paths): (Vec<Target<'_>>, &[String]) = if let Some(cmd) = adhoc_cmd {
         (vec![Target { name: None, command: cmd, options: None, work_dir: &cwd }], &positional)
-    } else if let Some(project) = cwd_project.as_ref() {
+    } else {
+        let project = cwd_project.as_ref().expect("configured generate resolves the working directory's project");
         if let Some((first, tail)) = positional.split_first() {
             if let Some(gen) = project.config.generators.get(first.as_str()) {
                 (vec![Target { name: Some(first.as_str()), command: gen.command(), options: gen.options(), work_dir: &project.root }], tail)
@@ -172,8 +173,6 @@ pub fn run(args: &[String]) -> i32 {
                 &[],
             )
         }
-    } else {
-        unreachable!("configured generate resolves the working directory's project");
     };
 
     // Gather `.sql` files: either explicitly scoped via CLI args, or discovered under the working
@@ -196,17 +195,24 @@ pub fn run(args: &[String]) -> i32 {
 
     // Each file's project is its own directory's, as `reylo analyze` reads it, so a workspace
     // package is generated with its own database even when the command runs from the root.
-    let file_project = match project_of_files(&sql_paths, &cwd, &env) {
-        Ok(project) => project,
-        Err(message) => {
-            eprintln!("reylo generate: {message}");
+    let mut file_project: Option<Project> = None;
+    for file in &sql_paths {
+        let resolved = match Project::resolve_from(file.parent().unwrap_or(&cwd), &cwd, env.clone()) {
+            Ok(project) => project,
+            Err(message) => {
+                eprintln!("reylo generate: {message}");
+                return 2;
+            }
+        };
+        if file_project.as_ref().is_some_and(|current| current.root != resolved.root) {
+            eprintln!("reylo generate: queries belong to more than one project: generate each project's queries separately");
             return 2;
         }
-    };
-    let Some(project) = file_project.as_ref().or(cwd_project.as_ref()) else {
-        eprintln!("reylo generate: no project for the queries");
-        return 2;
-    };
+        if file_project.is_none() {
+            file_project = Some(resolved);
+        }
+    }
+    let project = file_project.as_ref().or(cwd_project.as_ref()).expect("a project for the queries");
     if let Some(notice) = project.notice() {
         eprintln!("reylo generate: {notice}");
     }
@@ -238,22 +244,6 @@ pub fn run(args: &[String]) -> i32 {
 
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
     rt.block_on(run_all(project, &cwd, dialect, &url, given, &base, &sql_paths, scoped, &selected))
-}
-
-/// The project every query file belongs to, or none when there are no files. Files of more than
-/// one project cannot share one schema.
-fn project_of_files(files: &[PathBuf], cwd: &Path, env: &HashMap<String, String>) -> Result<Option<Project>, String> {
-    let mut chosen: Option<Project> = None;
-    for file in files {
-        let project = Project::resolve_from(file.parent().unwrap_or(cwd), cwd, env.clone())?;
-        if chosen.as_ref().is_some_and(|current| current.root != project.root) {
-            return Err("queries belong to more than one project: generate each project's queries separately".into());
-        }
-        if chosen.is_none() {
-            chosen = Some(project);
-        }
-    }
-    Ok(chosen)
 }
 
 async fn open_session(project: &Project, dialect: Dialect, url: &str, given: bool, base: &Path) -> Result<Session, String> {
