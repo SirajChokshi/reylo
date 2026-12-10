@@ -111,7 +111,7 @@ Applying to postgres://db.example.com/app
 ✓ Applied 1 migration
 ```
 
-## Non-blocking migrations
+## Non-blocking migrations [preview]
 
 Reylo Migrate writes Postgres migrations to avoid long locks on live tables.
 
@@ -599,7 +599,7 @@ Postgres supports seven keys under `migrate.exclude`:
 | `publications` | Publication name (`internal_pub`) |
 | `event_triggers` | Event trigger name (`ddl_audit`) |
 
-## Programmatic API
+## Programmatic API [preview]
 
 Run pending Postgres migrations from application code at startup with `migrate()`.
 
