@@ -12883,10 +12883,9 @@ async fn a_search_path_set_in_one_migration_does_not_move_the_next() {
     p.file("20261201000002_notes.sql", "create table notes (id integer primary key);");
     assert_eq!(p.dev().await, 0, "{}", p.peek());
     assert_eq!(p.status().await, 0, "{}", p.peek());
-    let schemas = |rows: Vec<reylo_migrate::db::Row>| rows.iter().map(|r| r.text("schemaname").to_string()).collect::<Vec<_>>();
-    assert_eq!(schemas(p.rows("select schemaname from pg_tables where tablename = 'notes'").await), ["public"]);
+    assert_eq!(p.rows("select schemaname from pg_tables where tablename = 'notes'").await.iter().map(|r| r.text("schemaname")).collect::<Vec<_>>(), ["public"]);
     assert_eq!(p.run(async |o, log| reylo_migrate::db_reset(o, false, log).await).await, 0, "{}", p.peek());
-    assert_eq!(schemas(p.rows("select schemaname from pg_tables where tablename = 'notes'").await), ["public"]);
+    assert_eq!(p.rows("select schemaname from pg_tables where tablename = 'notes'").await.iter().map(|r| r.text("schemaname")).collect::<Vec<_>>(), ["public"]);
     assert_eq!(p.status().await, 0, "{}", p.peek());
     forget(&url).await;
 }
