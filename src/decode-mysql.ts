@@ -354,29 +354,6 @@ async function mysql2Query(m: AnyClient, text: string, marks: Marks | undefined,
   });
 }
 
-/** The JavaScript type of each bound value last sent for a statement on a connection. mysql2 keeps one prepared statement per SQL, and MySQL converts a later value to the result type the first execution gave that statement, so `select ?` of "abc" after a number is 0. */
-const preparedTypes = new WeakMap<object, Map<string, string>>();
-
-function valueTypes(values: unknown[]): string {
-  return values.map((v) => (v === null ? "null" : typeof v)).join(",");
-}
-
-/** The connection mysql2 caches prepared statements on: a promise wrapper keeps it on `connection`. */
-function statementHost(m: AnyClient): AnyClient {
-  return (m.connection as AnyClient | undefined) ?? m;
-}
-
-/** Drop the cached prepared statement when this call binds different types than the execution that fixed its result types. */
-function freshPrepare(m: AnyClient, text: string, values: unknown[], options: Record<string, unknown>): void {
-  const host = statementHost(m);
-  const key = valueTypes(values);
-  let bySql = preparedTypes.get(host);
-  if (!bySql) preparedTypes.set(host, (bySql = new Map()));
-  const previous = bySql.get(text);
-  if (previous !== undefined && previous !== key && typeof m.unprepare === "function") m.unprepare({ sql: text, ...options });
-  bySql.set(text, key);
-}
-
 /** mysql2's execute(), resolving to [rows, fields], or its query() where the server refuses prepared statements. */
 export async function mysql2(m: AnyClient, text: string, values: unknown[], columns: Columns | undefined, marks?: Marks, built?: SqlMode, signal?: AbortSignal): Promise<unknown[]> {
   // mysql2's compiled parser refuses a field named `__proto__` even for an array row, and its interpreted one (`disableEval`, from 3.15) reads it.
@@ -385,15 +362,16 @@ export async function mysql2(m: AnyClient, text: string, values: unknown[], colu
   if (refusesPrepares.has(preparesKey(m))) {
     answer = await mysql2Query(m, text, marks, built, values, columns, signal);
   } else {
+    const options = { sql: text, ...mysql2Options(m, columns), ...proto, ...(signal ? { signal } : {}) };
+    // A pool keeps the prepared statement on the connection it lends, and the pool itself has no unprepare.
     const pool = typeof m.getConnection === "function" && typeof m.release !== "function";
     const conn: AnyClient = pool ? await checkedOut(m.getConnection(), signal, (c) => c.release()) : m;
     try {
-      const options = { sql: text, ...mysql2Options(m, columns), ...proto, ...(signal ? { signal } : {}) };
-      // unprepare closes the cached statement, so it waits until the connection's earlier runs have their answers.
+      // mysql2 keeps one prepared statement per SQL, and MySQL converts a later value to the result type the first execution gave it, so `select ?` of "abc" after a number is 0. unprepare closes that statement, so it waits until this connection's earlier runs have their answers.
       try {
-        answer = await inTurn(statementHost(conn), true, async (handed) => {
+        answer = await inTurn(conn.connection ?? conn, true, async (handed) => {
           if (signal?.aborted) throw signal.reason;
-          freshPrepare(conn, text, values, options);
+          if (typeof conn.unprepare === "function") conn.unprepare(options);
           // mysql2's `signal` option (sidorares/node-mysql2#4734) rejects a statement already sent the moment it aborts, so `takeSignal` passes it for one that writes nothing; a mysql2 without the option ignores it.
           return await handing(conn.execute(options, values), handed);
         });
