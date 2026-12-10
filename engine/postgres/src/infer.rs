@@ -1094,10 +1094,16 @@ fn plan_here(sql: &str, dialect: Dialect, trust: &Trust, columns: &Columns) -> P
     let fields = row_fields(&serde_json::to_value(&parsed.protobuf).unwrap_or_default());
     let mut reader = Reader { dialect, trust, columns, withs, rows: rows.as_ref(), leaves: Some(Vec::new()), sources: Vec::new(), grouped: plain_group_by, narrowed: Vec::new(), scope: froms, windows, fields: Some(&fields), lockstep: targets_lockstep(top, &targets, dialect, trust), operands: Vec::new(), agg_args: 0, leaf_outside: Vec::new() };
     let untested = matches!(top, NodeEnum::SelectStmt(s) if dialect == Dialect::Postgres && untested_rows(s, &reader));
-    let scope = match top {
-        NodeEnum::SelectStmt(s) if dialect == Dialect::Postgres => Some(Scope::of(s, &mut reader, untested)),
+    let mut scope = match top {
+        NodeEnum::SelectStmt(s) if dialect == Dialect::Postgres => Some(Scope::of(s, &mut reader)),
         _ => None,
     };
+    // A row this SELECT returns need not have passed its WHERE or an inner join's ON.
+    if untested {
+        if let Some(scope) = scope.as_mut() {
+            scope.strict.clear();
+        }
+    }
     // A column the WHERE narrows only by a call of a name a user also defined is narrowed in the
     // expressions that read it too: the leaf probe writes the statement's parameters as NULLs,
     // of no type, which check nothing there.
@@ -4527,13 +4533,8 @@ struct Scope {
 }
 
 impl Scope {
-    fn of(s: &SelectStmt, reader: &mut Reader, untested: bool) -> Scope {
-        let mut scope = Scope::over(&s.from_clause, s.where_clause.as_deref(), reader);
-        // A row this SELECT returns need not have passed its WHERE or an inner join's ON.
-        if untested {
-            scope.strict.clear();
-        }
-        scope
+    fn of(s: &SelectStmt, reader: &mut Reader) -> Scope {
+        Scope::over(&s.from_clause, s.where_clause.as_deref(), reader)
     }
 
     /// The scope of a FROM and the WHERE that filters it: a SELECT's, or the relations a write
@@ -4578,6 +4579,7 @@ impl Scope {
             let relation = self.tables.get(name)?;
             let leaves = reader.leaves.as_mut()?;
             leaves.push(node.clone());
+            reader.leaf_outside.push(reader.agg_args == 0);
             Some(Expr::Row(leaves.len() - 1, relation.clone()))
         })();
         if when.is_empty() {
@@ -4749,6 +4751,7 @@ impl Reader<'_> {
         }
         let Some(leaves) = self.leaves.as_mut() else { return operand };
         leaves.push(arg.clone());
+        self.leaf_outside.push(self.agg_args == 0);
         self.sources.push(arg.clone());
         let at = leaves.len() - 1;
         self.operands.push(at);
