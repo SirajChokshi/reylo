@@ -945,7 +945,13 @@ function mysqlDecoder(name: string, kind: Kind, delim: string | undefined): (v: 
 // it into a list of values (mysql2's query(), mariadb). So did a SET given an array, which an
 // execute() compares as no SET's text and stores as none, and which js.codecs.set's Array has made
 // a Set before it reaches here.
-function mysqlValue(type: EngineType, _kind: Kind, v: unknown, name: string): unknown {
+function mysqlValue(type: EngineType, kind: Kind, v: unknown, name: string): unknown {
+  // mysql2 binds a number, a bigint or a boolean as a number. MySQL reads an ENUM or a SET
+  // parameter bound as a number as its index or bitmask, and on mysql2 the prepared statement
+  // then reads later string values of that parameter as numbers too, so a label matches no row
+  // and a SET's text matches the empty set. Both take the text `.run()` returns, a SET as a Set.
+  if (kind === "enum" && typeof v !== "string") throw new ParameterError(`Parameter "${name}" is an ENUM, which takes one of its labels, as \`.run()\` returns one; got ${describe(v)}.`);
+  if (kind === "set" && typeof v !== "string" && !(v instanceof Set) && !Array.isArray(v)) throw new ParameterError(`Parameter "${name}" is a SET, which takes a Set of its members, as \`.run()\` returns one; got ${describe(v)}.`);
   if (type.kind === "array" && isMysqlSet(type) && Array.isArray(v)) throw new ParameterError(`Parameter "${name}" is a SET, which takes a Set of its members, as \`.run()\` returns one; got an array. Pass new Set(array).`);
   if (type.kind === "array" && isMysqlSet(type) && v instanceof Set) {
     const labels = type.element.type.kind === "enum" ? type.element.type.values.map((l) => l.value) : undefined;

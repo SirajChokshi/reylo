@@ -168,6 +168,30 @@ test("a MySQL SET is a Set of its members on mysql2 and mariadb, and a parameter
   }
 });
 
+test("a MySQL ENUM parameter takes a label, and a SET parameter a Set, so a number is refused before it changes how later values of that parameter are read", { skip: mysqlLive, timeout: 60_000 }, async () => {
+  const own = await mysqlDatabase("reylo_records_enum_param", "create table members (id int primary key, role enum('admin','member') not null, tags set('a','b','c') not null); insert into members values (1, 'admin', 'a,c'), (2, 'member', '')");
+  const root = project(own.url, undefined, ["mysql2"]);
+  const mysql2 = await driver("mysql2/promise").createConnection(own.url);
+  try {
+    const byRole = await built(root, "by_role", "select id from members where role = :role order by id");
+    const byTags = await built(root, "by_tags", "select id from members where tags = :tags order by id");
+    assert.deepEqual(await byRole.run(mysql2, { role: "admin" }), [{ id: 1 }]);
+    // An index or a bitmask is no label: bound as a number, it makes mysql2's later values of the
+    // same parameter match as numbers, so a label then matches no row and a SET's text the empty set.
+    await assert.rejects(byRole.run(mysql2, { role: 1 }), /Parameter "role" is an ENUM, which takes one of its labels/);
+    await assert.rejects(byRole.run(mysql2, { role: true }), /Parameter "role" is an ENUM/);
+    assert.deepEqual(await byRole.run(mysql2, { role: "admin" }), [{ id: 1 }]);
+    assert.deepEqual(await byRole.run(mysql2, { role: "member" }), [{ id: 2 }]);
+    await assert.rejects(byTags.run(mysql2, { tags: 5 }), /Parameter "tags" is a SET, which takes a Set of its members/);
+    assert.deepEqual(await byTags.run(mysql2, { tags: new Set(["c", "a"]) }), [{ id: 1 }]);
+    assert.deepEqual(await byTags.run(mysql2, { tags: new Set() }), [{ id: 2 }]);
+  } finally {
+    await mysql2.end();
+    for (const session of Session.opened()) await session.close();
+    await own.drop();
+  }
+});
+
 test("under js.codecs.set: Array, a SET parameter takes an array of its members", { skip: mysqlLive, timeout: 60_000 }, async () => {
   const own = await mysqlDatabase("reylo_records_set_array", "create table tagged (id int primary key, tags set('a','b','c') not null)");
   const root = project(own.url, "js:\n  codecs:\n    set: Array\n", ["mysql2"]);
