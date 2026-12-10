@@ -10584,14 +10584,11 @@ async fn schema_runs(server: &mut Server, db: &mut Db, opts: &Options, schema_sq
     let mut shadows = Shadows::new(server, &opts.url, &opts.root, &opts.cache, &[sql]).await;
     let lane = shadows.lane();
     shadows.push(lane, [Step::script(&opts.schema_shown(), sql)]);
-    let failed = match shadows.lines(lane).await? {
-        Ok(_) => None,
-        Err((_, e)) => Some(e),
-    };
+    let ran = shadows.lines(lane).await?;
     shadows.finish().await;
-    match failed {
-        Some(e) => Ok(Some(schema_fails_problem(opts, e, holds_nothing_of_its_own(db).await?))),
-        None => Ok(None),
+    match ran {
+        Ok(_) => Ok(None),
+        Err((_, e)) => Ok(Some(schema_fails_problem(opts, e, holds_nothing_of_its_own(db).await?))),
     }
 }
 
